@@ -1,122 +1,175 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { useEffect, useState } from 'react';
+import { FileText, Plus, RotateCcw, Sparkles } from 'lucide-react';
+import type { AppState, Shift } from './shared/types';
+import { scheduleRepository } from './shared/scheduleRepository';
+import { evaluateSubstitutes } from './features/reassignment/substituteEngine';
+import {
+  assignSubstitute,
+  createShift,
+  deleteShift,
+  toggleCleanerSick,
+  unassignShift,
+} from './features/reassignment/reassignmentActions';
+import { KpiStrip } from './features/schedule/KpiStrip';
+import { ShiftBoard } from './features/schedule/ShiftBoard';
+import { CreateShiftModal } from './features/schedule/CreateShiftModal';
+import { SubstituteModal } from './features/reassignment/SubstituteModal';
+import { IntegrationLogDrawer } from './features/integrations/IntegrationLogDrawer';
+import { ShiftReportModal } from './features/reporting/ShiftReportModal';
 
-function App() {
-  const [count, setCount] = useState(0)
+export default function App() {
+  const [state, setState] = useState<AppState | null>(null);
+  const [activeShiftId, setActiveShiftId] = useState<string | null>(null);
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [showGuide, setShowGuide] = useState(true);
+
+  useEffect(() => {
+    scheduleRepository.getState().then(setState);
+  }, []);
+
+  if (!state) return null;
+
+  const persist = (next: AppState) => {
+    setState(next);
+    void scheduleRepository.saveState(next);
+  };
+
+  const handleToggleSick = (cleanerId: string) => {
+    persist(toggleCleanerSick(state, cleanerId));
+  };
+
+  const handleAssignSubstitute = (shiftId: string, cleanerId: string) => {
+    persist(assignSubstitute(state, shiftId, cleanerId));
+    setActiveShiftId(null);
+  };
+
+  const handleUnassignShift = (shiftId: string) => {
+    persist(unassignShift(state, shiftId));
+  };
+
+  const handleDeleteShift = (shiftId: string) => {
+    persist(deleteShift(state, shiftId));
+    if (activeShiftId === shiftId) setActiveShiftId(null);
+  };
+
+  const handleCreateShift = (newShift: Shift) => {
+    persist(createShift(state, newShift));
+    setShowCreateModal(false);
+  };
+
+  const handleReset = async () => {
+    const fresh = await scheduleRepository.reset();
+    setState(fresh);
+    setActiveShiftId(null);
+  };
+
+  const activeShift = state.shifts.find((s) => s.id === activeShiftId) ?? null;
+  const activeEvaluations = activeShift
+      ? evaluateSubstitutes(activeShift, state.cleaners, state.shifts)
+      : [];
 
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
+      <div className="min-h-screen bg-slate-100 text-slate-900">
+        <header className="border-b border-slate-200 bg-white">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
+            <div>
+              <h1 className="text-xl font-bold text-slate-900">
+                Kotova Dispatch — Sick-Leave Coverage Demo
+              </h1>
+              <p className="text-xs text-slate-500">
+                Helsinki & Espoo • Constraint-Based Weighted Substitute Engine
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                  onClick={() => setShowReportModal(true)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700 transition hover:bg-indigo-100"
+              >
+                <FileText className="h-4 w-4" />
+                Shift Briefing & PDF
+              </button>
+              <button
+                  onClick={() => setShowCreateModal(true)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition hover:bg-indigo-700"
+              >
+                <Plus className="h-4 w-4" />
+                New Shift
+              </button>
+              <button
+                  onClick={handleReset}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Reset Demo Data
+              </button>
+            </div>
+          </div>
+        </header>
 
-      <div className="ticks"></div>
+        <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
+          {showGuide && (
+              <div className="flex items-start justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-950">
+                <div className="flex gap-2.5">
+                  <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
+                  <div>
+                    <p className="font-semibold">Quick Test Guide (20 seconds):</p>
+                    <p className="mt-0.5 text-indigo-900">
+                      1. Click <strong>Mark Sick</strong> on <strong>Maria K.</strong>{' '}
+                      → 2. Click <strong>Find Ranked Substitute</strong> on the 09:30
+                      Kallio shift to see familiarity vs. distance scoring → 3. Open{' '}
+                      <strong>Shift Briefing & PDF</strong> in the top bar to generate
+                      an operational summary and export it to PDF.
+                    </p>
+                  </div>
+                </div>
+                <button
+                    onClick={() => setShowGuide(false)}
+                    className="cursor-pointer text-xs font-medium text-indigo-700 hover:underline"
+                >
+                  Dismiss
+                </button>
+              </div>
+          )}
 
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
+          <KpiStrip cleaners={state.cleaners} shifts={state.shifts} />
 
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
+          <ShiftBoard
+              cleaners={state.cleaners}
+              shifts={state.shifts}
+              onToggleSick={handleToggleSick}
+              onFindSubstitute={(shift) => setActiveShiftId(shift.id)}
+              onUnassignShift={handleUnassignShift}
+              onDeleteShift={handleDeleteShift}
+          />
+
+          <IntegrationLogDrawer logs={state.logs} />
+        </main>
+
+        {activeShift && (
+            <SubstituteModal
+                shift={activeShift}
+                evaluations={activeEvaluations}
+                onAssign={handleAssignSubstitute}
+                onClose={() => setActiveShiftId(null)}
+            />
+        )}
+
+        {showCreateModal && (
+            <CreateShiftModal
+                cleaners={state.cleaners}
+                shifts={state.shifts}
+                onCreate={handleCreateShift}
+                onClose={() => setShowCreateModal(false)}
+            />
+        )}
+
+        {showReportModal && (
+            <ShiftReportModal
+                state={state}
+                onClose={() => setShowReportModal(false)}
+            />
+        )}
+      </div>
+  );
 }
-
-export default App
