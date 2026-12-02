@@ -1,25 +1,25 @@
 @import "tailwindcss";
 
 @media print {
-    body * {
-        visibility: hidden;
-    }
+  body * {
+    visibility: hidden;
+  }
 
-    #printable-shift-report,
-    #printable-shift-report * {
-        visibility: visible;
-    }
+  #printable-shift-report,
+  #printable-shift-report * {
+    visibility: visible;
+  }
 
-    #printable-shift-report {
-        position: absolute;
-        left: 0;
-        top: 0;
-        width: 100%;
-        overflow: visible !important;
-        padding: 0 !important;
-    }
+  #printable-shift-report {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    overflow: visible !important;
+    padding: 0 !important;
+  }
 
-    .no-print {
-        display: none !important;
-    }
+  .no-print {
+    display: none !important;
+  }
 }
