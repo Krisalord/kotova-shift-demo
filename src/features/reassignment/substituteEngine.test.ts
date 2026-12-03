@@ -3,8 +3,10 @@ import {
   SCORING_PRESETS,
   buildAutoAssignPlan,
   evaluateSubstitutes,
+  findNextAvailableWindow,
   findTwoStepSwaps,
   normalizeWeights,
+  rebalanceWeights,
 } from './substituteEngine';
 import {
   applyAutoAssignPlan,
@@ -868,11 +870,14 @@ describe('buildAutoAssignPlan', () => {
       expect(plan.steps[1].keyDetourMinutes).toBe(OFFICE_KEY_DETOUR_MINUTES);
     }
 
+    expect(plan.timeShiftCovers).toHaveLength(0);
     expect(plan.unresolvedShifts).toHaveLength(0);
     expect(plan.summary).toEqual({
       totalUncovered: 2,
       directMovesCount: 1,
       twoStepSwapsCount: 1,
+      timeShiftCoversCount: 0,
+      totalCoveredCount: 2,
       unresolvedCount: 0,
       totalKeyDetourMinutes: OFFICE_KEY_DETOUR_MINUTES,
       keyPickupCount: 1,
@@ -886,7 +891,7 @@ describe('buildAutoAssignPlan', () => {
     );
   });
 
-  it('updates travel times and overlaps dynamically between consecutive picks', () => {
+  it('updates travel times, overlaps, and Tier 3 time-shifts dynamically between consecutive picks', () => {
     const cleanerOnly: Cleaner = {
       id: 'c-only',
       name: 'Anna',
@@ -917,8 +922,8 @@ describe('buildAutoAssignPlan', () => {
     };
 
     // Shift 2 (11:15-13:15 Kallio, hasPets: false) -> initially both cleaners are eligible (2),
-    // but after c-only takes u-1 (ends 11:00 Leppävaara), c-only is dynamically blocked by 35 min travel > 15 min gap,
-    // so u-2 must route to c-allergic instead.
+    // but after c-only takes u-1 and u-3 shifts into 11:45-13:45 on c-only,
+    // u-2 dynamically routes to c-allergic.
     const shift2: Shift = {
       ...targetShift,
       id: 'u-2',
@@ -930,9 +935,8 @@ describe('buildAutoAssignPlan', () => {
       keyLocation: 'CUSTOMER_HOME',
     };
 
-    // Shift 3 (11:30-13:00 Kamppi, hasPets: false) -> once c-only takes u-1 (35 min Leppävaara->Kamppi > 30 min? Wait: Leppävaara->Kamppi is 25 min!)
-    // Use overlapping shift 3 at 11:30-13:00 with hasPets: true so after u-1 is assigned to c-only,
-    // u-3 is blocked for c-only by travel/overlap and for c-allergic by PET_ALLERGY -> genuinely unresolvable.
+    // Shift 3 (11:15-13:15 Kallio, hasPets: true) -> after u-1 (ends 11:00 Leppävaara, 35 min travel),
+    // c-only cannot reach 11:15 and c-allergic has PET_ALLERGY, so Tier 3 shifts u-3 to 11:45-13:45.
     const shift3: Shift = {
       ...targetShift,
       id: 'u-3',
@@ -952,9 +956,6 @@ describe('buildAutoAssignPlan', () => {
 
     const plan = buildAutoAssignPlan(state);
 
-    // u-1 and u-3 both start with 1 eligible candidate (c-only); tie-breaker sorts u-1 before u-3.
-    // After u-1 takes c-only, u-3 has 0 candidates (c-only blocked by TRAVEL_CONFLICT_PREV, c-allergic by PET_ALLERGY).
-    // u-2 gets c-allergic dynamically.
     const u1Step = plan.steps.find((s) => s.shiftId === 'u-1');
     const u2Step = plan.steps.find((s) => s.shiftId === 'u-2');
     expect(u1Step?.kind).toBe('DIRECT');
@@ -966,13 +967,175 @@ describe('buildAutoAssignPlan', () => {
       expect(u2Step.cleanerId).toBe('c-allergic');
     }
 
-    expect(plan.unresolvedShifts).toHaveLength(1);
-    expect(plan.unresolvedShifts[0].shiftId).toBe('u-3');
-    expect(plan.unresolvedShifts[0].blockCodes).toContain('TRAVEL_CONFLICT_PREV');
-    expect(plan.unresolvedShifts[0].blockCodes).toContain('PET_ALLERGY');
+    expect(plan.timeShiftCovers).toHaveLength(1);
+    expect(plan.timeShiftCovers[0].shiftId).toBe('u-3');
+    expect(plan.timeShiftCovers[0].candidate.cleanerId).toBe('c-only');
+    expect(plan.timeShiftCovers[0].newStartTime).toBe(705); // 11:45
+    expect(plan.timeShiftCovers[0].newEndTime).toBe(825); // 13:45
+    expect(plan.timeShiftCovers[0].delayMinutes).toBe(30);
+    expect(plan.unresolvedShifts).toHaveLength(0);
+    expect(plan.summary.totalCoveredCount).toBe(3);
+
+    const committed = applyAutoAssignPlan(plan, state);
+    expect(committed.shifts.filter((s) => s.status === 'NEEDS_COVER')).toHaveLength(0);
   });
 
-  it('gracefully records genuinely unresolvable shifts with structured block codes', () => {
+  it('falls back to Tier 3 time-shift cover when direct and 2-step swaps fail, including key detour and SMS counts', () => {
+    const initial = createInitialSeedState();
+    const afterSick = toggleCleanerSick(initial, 'c-maria');
+
+    // Busy Laura + extended morning shift for Anna leaves s-1 (09:30-11:30)
+    // with 0 direct and 0 swap options, while s-2 can still be covered directly.
+    const constrainedState: AppState = {
+      ...afterSick,
+      cleaners: afterSick.cleaners.map((c) =>
+        c.id === 'c-laura' ? { ...c, status: 'SICK' } : c,
+      ),
+      shifts: afterSick.shifts.map((s) => {
+        if (s.id === 's-8') return { ...s, startMinutes: 540, endMinutes: 690 };
+        if (s.id === 's-1') return { ...s, keyLocation: 'OFFICE' };
+        return s;
+      }),
+    };
+
+    const plan = buildAutoAssignPlan(constrainedState);
+
+    expect(plan.timeShiftCovers).toHaveLength(1);
+    expect(plan.timeShiftCovers[0].shiftId).toBe('s-1');
+    expect(plan.timeShiftCovers[0].candidate.cleanerId).toBe('c-pekka');
+    expect(plan.timeShiftCovers[0].candidate.keyDetourMinutes).toBe(
+      OFFICE_KEY_DETOUR_MINUTES,
+    );
+    expect(plan.steps).toHaveLength(1);
+    expect(plan.steps[0].shiftId).toBe('s-2');
+    expect(plan.unresolvedShifts).toHaveLength(0);
+    expect(plan.summary).toEqual({
+      totalUncovered: 2,
+      directMovesCount: 1,
+      twoStepSwapsCount: 0,
+      timeShiftCoversCount: 1,
+      totalCoveredCount: 2,
+      unresolvedCount: 0,
+      totalKeyDetourMinutes: OFFICE_KEY_DETOUR_MINUTES * 2,
+      keyPickupCount: 2,
+      queuedSmsCount: 4,
+    });
+  });
+
+  it('respects newly claimed Tier 3 time-shift windows and daily hours for subsequent shifts in the batch', () => {
+    const cleanerAnna: Cleaner = {
+      id: 'c-anna',
+      name: 'Anna',
+      status: 'AVAILABLE',
+      hasPetAllergy: false,
+      hasCar: false,
+      pastVisitsByHome: {},
+    };
+    const cleanerMikko: Cleaner = {
+      id: 'c-mikko',
+      name: 'Mikko',
+      status: 'AVAILABLE',
+      hasPetAllergy: true,
+      hasCar: false,
+      pastVisitsByHome: {},
+    };
+
+    // Anna works 08:30-11:00 (150 min) in Kamppi and 13:30-15:30 (120 min) in Kallio = 270 min (4.5h),
+    // both with pets so Mikko cannot swap onto them.
+    const existingMorning: Shift = {
+      ...targetShift,
+      id: 's-existing-morning',
+      district: 'Kamppi',
+      startMinutes: 510,
+      endMinutes: 660,
+      status: 'SCHEDULED',
+      assignedCleanerId: 'c-anna',
+      expectedCleanerId: 'c-anna',
+      hasPets: true,
+      keyLocation: 'CUSTOMER_HOME',
+    };
+    const existingAfternoon: Shift = {
+      ...targetShift,
+      id: 's-existing-afternoon',
+      district: 'Kallio',
+      startMinutes: 810,
+      endMinutes: 930,
+      status: 'SCHEDULED',
+      assignedCleanerId: 'c-anna',
+      expectedCleanerId: 'c-anna',
+      hasPets: true,
+      keyLocation: 'CUSTOMER_HOME',
+    };
+
+    // s-a (09:00-11:00 Kallio, hasPets: true, 120 min): Tier 1 & 2 fail;
+    // Kamppi->Kallio is 12 min, so Tier 3 shifts s-a to 11:15-13:15 on Anna -> Anna reaches 390 min (6.5h).
+    const shiftA: Shift = {
+      ...targetShift,
+      id: 's-a',
+      customerName: 'Home A',
+      district: 'Kallio',
+      startMinutes: 540,
+      endMinutes: 660,
+      hasPets: true,
+      keyLocation: 'CUSTOMER_HOME',
+    };
+
+    // s-c (14:00-15:30 Kallio, hasPets: true, 90 min): overlaps existingAfternoon (13:30-15:30).
+    // Without s-a, Anna (270 + 90 = 360 <= 450) could cover s-c via Tier 3 at 15:45-17:15;
+    // with s-a's Tier 3 assignment (390 min), adding 90 min hits 480 > 450 daily cap so Tier 3 returns null -> unresolved.
+    const shiftC: Shift = {
+      ...targetShift,
+      id: 's-c',
+      customerName: 'Home C',
+      district: 'Kallio',
+      startMinutes: 840,
+      endMinutes: 930,
+      hasPets: true,
+      keyLocation: 'CUSTOMER_HOME',
+    };
+
+    // s-b (12:00-13:30 Kallio, hasPets: false, 90 min): initially both Anna and Mikko look free at 12:00;
+    // after s-a occupies 11:15-13:15 on Anna, s-b must route to Mikko instead of overlapping Anna.
+    const shiftB: Shift = {
+      ...targetShift,
+      id: 's-b',
+      customerName: 'Home B',
+      district: 'Kallio',
+      startMinutes: 720,
+      endMinutes: 810,
+      hasPets: false,
+      keyLocation: 'CUSTOMER_HOME',
+    };
+
+    const state: AppState = {
+      cleaners: [cleanerAnna, cleanerMikko],
+      shifts: [existingMorning, existingAfternoon, shiftA, shiftB, shiftC],
+      logs: [],
+    };
+
+    const plan = buildAutoAssignPlan(state);
+
+    expect(plan.timeShiftCovers).toHaveLength(1);
+    expect(plan.timeShiftCovers[0].shiftId).toBe('s-a');
+    expect(plan.timeShiftCovers[0].candidate.cleanerId).toBe('c-anna');
+    expect(plan.timeShiftCovers[0].newStartTime).toBe(675); // 11:15
+    expect(plan.timeShiftCovers[0].newEndTime).toBe(795); // 13:15
+
+    expect(plan.steps).toHaveLength(1);
+    expect(plan.steps[0].kind).toBe('DIRECT');
+    if (plan.steps[0].kind === 'DIRECT') {
+      expect(plan.steps[0].shiftId).toBe('s-b');
+      expect(plan.steps[0].cleanerId).toBe('c-mikko');
+    }
+
+    expect(plan.unresolvedShifts).toHaveLength(1);
+    expect(plan.unresolvedShifts[0].shiftId).toBe('s-c');
+    expect(plan.unresolvedShifts[0].blockCodes).toEqual(
+      expect.arrayContaining(['SHIFT_OVERLAP', 'PET_ALLERGY']),
+    );
+  });
+
+  it('gracefully records genuinely unresolvable shifts with structured block codes when all 3 tiers fail', () => {
     const transitAllergic: Cleaner = {
       id: 'c-1',
       name: 'Mikko',
@@ -1007,6 +1170,7 @@ describe('buildAutoAssignPlan', () => {
     const plan = buildAutoAssignPlan(state);
 
     expect(plan.steps).toHaveLength(0);
+    expect(plan.timeShiftCovers).toHaveLength(0);
     expect(plan.unresolvedShifts).toHaveLength(1);
     expect(plan.unresolvedShifts[0].shiftId).toBe('s-impossible');
     expect(plan.unresolvedShifts[0].blockCodes).toEqual(
@@ -1020,6 +1184,8 @@ describe('buildAutoAssignPlan', () => {
       totalUncovered: 1,
       directMovesCount: 0,
       twoStepSwapsCount: 0,
+      timeShiftCoversCount: 0,
+      totalCoveredCount: 0,
       unresolvedCount: 1,
       totalKeyDetourMinutes: 0,
       keyPickupCount: 0,
@@ -1027,5 +1193,193 @@ describe('buildAutoAssignPlan', () => {
     });
 
     expect(applyAutoAssignPlan(plan, state)).toBe(state);
+  });
+});
+
+describe('rebalanceWeights', () => {
+  it('preserves the changed weight and proportionally rebalances the remaining three to total 100', () => {
+    const start = SCORING_PRESETS.BALANCED; // 35, 30, 20, 15
+    const next = rebalanceWeights(start, 'proximity', 60);
+
+    expect(next.proximity).toBe(60);
+    expect(
+      next.proximity +
+        next.continuity +
+        next.keyReadiness +
+        next.workloadBalance,
+    ).toBe(100);
+    expect(next.continuity).toBeGreaterThan(next.workloadBalance);
+    expect(next.workloadBalance).toBeGreaterThan(next.keyReadiness);
+  });
+
+  it('handles extreme values 0, 100, and when all other weights start at zero', () => {
+    const maxed = rebalanceWeights(SCORING_PRESETS.BALANCED, 'keyReadiness', 100);
+    expect(maxed).toEqual({
+      proximity: 0,
+      continuity: 0,
+      keyReadiness: 100,
+      workloadBalance: 0,
+    });
+
+    const fromAllOtherZero = rebalanceWeights(maxed, 'keyReadiness', 40);
+    expect(fromAllOtherZero).toEqual({
+      proximity: 20,
+      continuity: 20,
+      keyReadiness: 40,
+      workloadBalance: 20,
+    });
+
+    const zeroed = rebalanceWeights(
+      SCORING_PRESETS.FASTEST_ARRIVAL,
+      'proximity',
+      0,
+    );
+    expect(zeroed.proximity).toBe(0);
+    expect(
+      zeroed.proximity +
+        zeroed.continuity +
+        zeroed.keyReadiness +
+        zeroed.workloadBalance,
+    ).toBe(100);
+  });
+});
+
+describe('findNextAvailableWindow', () => {
+  it('finds the earliest 15-minute delayed window preserving duration when direct and 2-step covers are unavailable', () => {
+    const anna: Cleaner = {
+      id: 'c-anna',
+      name: 'Anna M.',
+      status: 'AVAILABLE',
+      hasPetAllergy: false,
+      hasCar: false,
+      pastVisitsByHome: {},
+    };
+    const uncovered: Shift = {
+      ...targetShift,
+      id: 's-open',
+      district: 'Kallio',
+      startMinutes: 540, // 09:00
+      endMinutes: 660, // 11:00 (120 min)
+      hasPets: false,
+      keyLocation: 'CUSTOMER_HOME',
+    };
+    const blockingShift: Shift = {
+      ...targetShift,
+      id: 's-busy',
+      district: 'Töölö',
+      startMinutes: 480, // 08:00
+      endMinutes: 615, // 10:15
+      status: 'SCHEDULED',
+      assignedCleanerId: 'c-anna',
+      expectedCleanerId: 'c-anna',
+      hasPets: false,
+    };
+
+    const state: AppState = {
+      cleaners: [anna],
+      shifts: [uncovered, blockingShift],
+      logs: [],
+    };
+
+    expect(
+      evaluateSubstitutes(uncovered, state.cleaners, state.shifts).some(
+        (e) => e.eligible,
+      ),
+    ).toBe(false);
+    expect(findTwoStepSwaps('s-open', state)).toHaveLength(0);
+
+    const option = findNextAvailableWindow('s-open', state);
+    expect(option).not.toBeNull();
+    // Töölö -> Kallio is 10 min; 10:15 + 10 min = 10:25 -> earliest 15-min increment is 10:30 (630)
+    expect(option?.newStartTime).toBe(630);
+    expect(option?.newEndTime).toBe(750);
+    expect(option?.delayMinutes).toBe(90);
+    expect(option?.candidate.cleanerId).toBe('c-anna');
+    expect(option?.candidate.keyDetourMinutes).toBe(0);
+  });
+
+  it('respects key-safe detour, pet allergy, daily work cap, and 18:00 same-day cutoff', () => {
+    const allergicCleaner: Cleaner = {
+      id: 'c-mikko',
+      name: 'Mikko S.',
+      status: 'AVAILABLE',
+      hasPetAllergy: true,
+      hasCar: true,
+      pastVisitsByHome: {},
+    };
+    const anna: Cleaner = {
+      id: 'c-anna',
+      name: 'Anna M.',
+      status: 'AVAILABLE',
+      hasPetAllergy: false,
+      hasCar: false,
+      pastVisitsByHome: {},
+    };
+    const officePetShift: Shift = {
+      ...targetShift,
+      id: 's-pet-office',
+      district: 'Kallio',
+      startMinutes: 540, // 09:00
+      endMinutes: 660, // 11:00
+      hasPets: true,
+      keyLocation: 'OFFICE', // +15 min detour
+    };
+    const annaMorning: Shift = {
+      ...targetShift,
+      id: 's-anna-am',
+      district: 'Töölö',
+      startMinutes: 480, // 08:00
+      endMinutes: 615, // 10:15
+      status: 'SCHEDULED',
+      assignedCleanerId: 'c-anna',
+      expectedCleanerId: 'c-anna',
+      hasPets: false,
+    };
+
+    const state: AppState = {
+      cleaners: [allergicCleaner, anna],
+      shifts: [officePetShift, annaMorning],
+      logs: [],
+    };
+
+    const option = findNextAvailableWindow('s-pet-office', state);
+    expect(option).not.toBeNull();
+    // Mikko is blocked at every slot by PET_ALLERGY; Anna needs 10m travel + 15m key detour = 25m after 10:15 -> 10:45 (645)
+    expect(option?.candidate.cleanerId).toBe('c-anna');
+    expect(option?.newStartTime).toBe(645);
+    expect(option?.newEndTime).toBe(765);
+    expect(option?.delayMinutes).toBe(105);
+    expect(option?.candidate.requiresKeyPickup).toBe(true);
+    expect(option?.candidate.keyDetourMinutes).toBe(OFFICE_KEY_DETOUR_MINUTES);
+
+    // Pushing Anna's existing work to 6.5h (390m) blocks a 2h (120m) shift against the 7.5h (450m) cap
+    const cappedState: AppState = {
+      cleaners: [anna],
+      shifts: [
+        officePetShift,
+        {
+          ...annaMorning,
+          startMinutes: 480,
+          endMinutes: 870, // 14:30 (6.5h)
+        },
+      ],
+      logs: [],
+    };
+    expect(findNextAvailableWindow('s-pet-office', cappedState)).toBeNull();
+
+    // Even under daily hours cap, finishing past 18:00 cutoff returns null
+    const lateState: AppState = {
+      cleaners: [anna],
+      shifts: [
+        { ...officePetShift, startMinutes: 900, endMinutes: 1020 }, // 15:00-17:00
+        {
+          ...annaMorning,
+          startMinutes: 840,
+          endMinutes: 990, // 14:00-16:30 -> 16:30 + 25m = 16:55 -> 17:00 + 2h = 19:00 > 18:00
+        },
+      ],
+      logs: [],
+    };
+    expect(findNextAvailableWindow('s-pet-office', lateState)).toBeNull();
   });
 });

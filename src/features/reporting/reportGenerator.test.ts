@@ -32,4 +32,15 @@ describe('reportGenerator', () => {
     expect(report.operationalRisks).toHaveLength(2);
     expect(report.recommendations[0]).toContain('Ranked Substitute Matcher');
   });
+
+  it('generates localized Finnish briefing copy when lang is fi', () => {
+    const initial = createInitialSeedState();
+    const afterSick = toggleCleanerSick(initial, 'c-maria', 'fi');
+
+    const reportFi = generateShiftBriefing(afterSick, 'fi');
+    expect(reportFi.headline).toContain('2 vuoro(a) odottaa sijaista');
+    expect(reportFi.executiveSummary).toContain('Sairauspoissaolo kirjattu');
+    expect(reportFi.operationalRisks).toHaveLength(2);
+    expect(reportFi.recommendations[0]).toContain('sijaislaskenta');
+  });
 });

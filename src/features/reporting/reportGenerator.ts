@@ -1,5 +1,6 @@
 import type { AppState } from '../../shared/types';
 import { formatMinutes } from '../../shared/travelMatrix';
+import { type Lang, t } from '../../i18n';
 import { getCurrentTimeStamp } from '../integrations/notificationBuilder';
 
 export interface ShiftBriefingReport {
@@ -53,42 +54,55 @@ export function buildOperationalSnapshot(state: AppState) {
   };
 }
 
-export function generateShiftBriefing(state: AppState): ShiftBriefingReport {
+export function generateShiftBriefing(
+  state: AppState,
+  lang: Lang = 'en',
+): ShiftBriefingReport {
   const snap = buildOperationalSnapshot(state);
   const hasUncovered = snap.uncoveredShifts.length > 0;
 
   const headline = hasUncovered
-    ? `Action Required: ${snap.uncoveredShifts.length} Shift(s) Awaiting Substitute Coverage`
-    : 'All Scheduled Shifts Covered — Normal Operations';
+    ? t(lang, 'report.headlineUncovered', { count: snap.uncoveredShifts.length })
+    : t(lang, 'report.headlineAllCovered');
 
   const sickSummary =
     snap.sickCleaners.length > 0
-      ? `Sick leave recorded for ${snap.sickCleaners.join(', ')}.`
-      : 'No active sick leaves reported.';
+      ? t(lang, 'report.sickSummaryActive', {
+          cleaners: snap.sickCleaners.join(', '),
+        })
+      : t(lang, 'report.sickSummaryNone');
 
-  const executiveSummary = `${snap.coveredShiftsCount} of ${snap.totalShifts} shifts (${snap.totalScheduledHours}h) are currently staffed across ${snap.availableCleaners}/${snap.totalCleaners} available cleaners. ${sickSummary}`;
+  const executiveSummary = t(lang, 'report.executiveSummary', {
+    covered: snap.coveredShiftsCount,
+    total: snap.totalShifts,
+    hours: snap.totalScheduledHours,
+    available: snap.availableCleaners,
+    totalCleaners: snap.totalCleaners,
+    sickSummary,
+  });
 
   const coverageActions =
     snap.assignmentNotifications.length > 0
       ? snap.assignmentNotifications.map((a) => `[${a.timestamp}] ${a.summary}`)
-      : ['All active shifts remain on their initial daily schedule.'];
+      : [t(lang, 'report.noCoverageActions')];
 
   const operationalRisks = hasUncovered
     ? snap.uncoveredShifts.map((u) => {
         const origin = u.expectedCleaner
-          ? `previously expected ${u.expectedCleaner}`
-          : 'new unassigned shift';
-        return `Uncovered shift: ${u.customer} in ${u.district} (${u.time}) — ${origin}.`;
+          ? t(lang, 'report.originExpected', { cleaner: u.expectedCleaner })
+          : t(lang, 'report.originNewUnassigned');
+        return t(lang, 'report.uncoveredRiskItem', {
+          customer: u.customer,
+          district: u.district,
+          time: u.time,
+          origin,
+        });
       })
-    : ['No uncovered shifts or staffing bottlenecks detected.'];
+    : [t(lang, 'report.noRisks')];
 
   const recommendations = hasUncovered
-    ? [
-        'Run the Ranked Substitute Matcher on uncovered shifts to assign the highest-scoring eligible cleaner.',
-      ]
-    : [
-        'Monitor in-progress morning shifts and verify afternoon key-handover instructions.',
-      ];
+    ? [t(lang, 'report.recUncovered')]
+    : [t(lang, 'report.recAllCovered')];
 
   return {
     generatedAt: getCurrentTimeStamp(),

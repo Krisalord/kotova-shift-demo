@@ -1,62 +1,85 @@
 import { Send } from 'lucide-react';
 import type { IntegrationLogEntry } from '../../shared/types';
+import { type Lang, t } from '../../i18n';
 
 interface IntegrationLogDrawerProps {
   logs: IntegrationLogEntry[];
+  lang?: Lang;
 }
 
-export function IntegrationLogDrawer({ logs }: IntegrationLogDrawerProps) {
+export function IntegrationLogDrawer({
+  logs,
+  lang = 'en',
+}: IntegrationLogDrawerProps) {
+  const getChannelLabel = (channel: IntegrationLogEntry['channel']) => {
+    switch (channel) {
+      case 'SMS_CLEANER':
+        return t(lang, 'logs.channel.SMS_CLEANER');
+      case 'SMS_CUSTOMER':
+        return t(lang, 'logs.channel.SMS_CUSTOMER');
+      case 'SYSTEM':
+        return t(lang, 'logs.channel.SYSTEM');
+    }
+  };
+
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="mb-3 flex items-center justify-between">
+    <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-xs">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Send className="h-4 w-4 text-indigo-600" />
-          <h2 className="font-semibold text-slate-900">
-            Automation & Outbound Integration Log
+          <Send className="h-4 w-4 shrink-0 text-[var(--brand-primary)]" />
+          <h2 className="font-semibold text-[var(--text-primary)]">
+            {t(lang, 'logs.title')}
           </h2>
         </div>
-        <span className="text-xs text-slate-500">
-          Simulated SMS / Webhook Gateway
+        <span className="text-xs text-[var(--text-secondary)]">
+          {t(lang, 'logs.gatewayLabel')}
         </span>
       </div>
 
       <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
         {logs.length === 0 ? (
-          <p className="py-4 text-center text-xs text-slate-400">
-            No dispatch events yet. Mark a cleaner sick or assign a substitute
-            to see live system and SMS logs.
+          <p className="py-4 text-center text-xs text-[var(--text-muted)]">
+            {t(lang, 'logs.emptyState')}
           </p>
         ) : (
           logs.map((entry) => (
             <div
               key={entry.id}
-              className="rounded-lg border border-slate-100 bg-slate-50 p-3 text-xs"
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-xs"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-slate-500">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-[var(--text-secondary)] tabular-nums">
                     {entry.timestamp}
                   </span>
                   <span
-                    className={`rounded px-1.5 py-0.5 font-semibold ${
+                    className={`rounded border px-1.5 py-0.5 font-semibold ${
                       entry.channel === 'SMS_CLEANER'
-                        ? 'bg-indigo-100 text-indigo-700'
+                        ? 'border-[var(--brand-soft-border)] bg-[var(--brand-soft-bg)] text-[var(--brand-soft-text)]'
                         : entry.channel === 'SMS_CUSTOMER'
-                          ? 'bg-emerald-100 text-emerald-700'
-                          : 'bg-slate-200 text-slate-700'
+                          ? 'border-[var(--status-ok-border)] bg-[var(--status-ok-bg)] text-[var(--status-ok-text)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
                     }`}
                   >
-                    {entry.channel}
+                    {getChannelLabel(entry.channel)}
                   </span>
-                  <span className="font-medium text-slate-800">
-                    To: {entry.recipient}
+                  <span className="font-medium text-[var(--text-primary)]">
+                    {t(lang, 'logs.toRecipient', { recipient: entry.recipient })}
                   </span>
                 </div>
-                <span className="font-mono text-[11px] text-slate-400">
-                  key: {entry.idempotencyKey} • {entry.status}
+                <span
+                  className={`ml-auto shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold tracking-wide ${
+                    entry.status === 'DELIVERED'
+                      ? 'border-[var(--status-ok-border)] bg-[var(--status-ok-bg)] text-[var(--status-ok-text)]'
+                      : 'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger-text)]'
+                  }`}
+                >
+                  {entry.status}
                 </span>
               </div>
-              <p className="mt-1.5 text-slate-700">{entry.message}</p>
+              <p className="mt-1.5 text-[var(--text-secondary)]">
+                {entry.message}
+              </p>
             </div>
           ))
         )}

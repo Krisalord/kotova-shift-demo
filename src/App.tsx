@@ -1,16 +1,27 @@
 import { useEffect, useState } from 'react';
-import { FileText, Plus, RotateCcw, Sparkles } from 'lucide-react';
+import {
+  FileText,
+  Globe,
+  Moon,
+  Plus,
+  RotateCcw,
+  Sun,
+} from 'lucide-react';
 import type {
   AppState,
   DispatchStrategyPreset,
+  ScoringWeights,
   Shift,
+  TimeShiftOption,
   TwoStepSwapOption,
 } from './shared/types';
 import { scheduleRepository } from './shared/scheduleRepository';
+import { type Lang, t } from './i18n';
 import {
   SCORING_PRESETS,
   buildAutoAssignPlan,
   evaluateSubstitutes,
+  findNextAvailableWindow,
   findTwoStepSwaps,
 } from './features/reassignment/substituteEngine';
 import {
@@ -18,6 +29,7 @@ import {
   assignSubstitute,
   createShift,
   deleteShift,
+  executeTimeShiftCover,
   executeTwoStepSwap,
   toggleCleanerSick,
   unassignShift,
@@ -27,22 +39,105 @@ import { ShiftBoard } from './features/schedule/ShiftBoard';
 import { CreateShiftModal } from './features/schedule/CreateShiftModal';
 import { SubstituteModal } from './features/reassignment/SubstituteModal';
 import { AutoAssignPlanModal } from './features/reassignment/AutoAssignPlanModal';
+import type { ActiveStrategyMode } from './features/reassignment/StrategyWeightsBar';
 import { IntegrationLogDrawer } from './features/integrations/IntegrationLogDrawer';
 import { ShiftReportModal } from './features/reporting/ShiftReportModal';
 
+type ThemeMode = 'light' | 'dark';
+
+const LANG_STORAGE_KEY = 'kotova_shift_demo_lang';
+const THEME_STORAGE_KEY = 'kotova_shift_demo_theme';
+
+function getInitialLang(): Lang {
+  try {
+    const saved = localStorage.getItem(LANG_STORAGE_KEY);
+    return saved === 'fi' ? 'fi' : 'en';
+  } catch {
+    return 'en';
+  }
+}
+
+function getInitialTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    return saved === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+function detectStrategyMode(weights: ScoringWeights): ActiveStrategyMode {
+  const presetEntries = Object.entries(SCORING_PRESETS) as [
+    DispatchStrategyPreset,
+    ScoringWeights,
+  ][];
+  for (const [presetId, presetWeights] of presetEntries) {
+    if (
+      presetWeights.proximity === weights.proximity &&
+      presetWeights.continuity === weights.continuity &&
+      presetWeights.keyReadiness === weights.keyReadiness &&
+      presetWeights.workloadBalance === weights.workloadBalance
+    ) {
+      return presetId;
+    }
+  }
+  return 'CUSTOM';
+}
+
 export default function App() {
   const [state, setState] = useState<AppState | null>(null);
+  const [lang, setLang] = useState<Lang>(getInitialLang);
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [activeShiftId, setActiveShiftId] = useState<string | null>(null);
-  const [strategyPreset, setStrategyPreset] =
-    useState<DispatchStrategyPreset>('BALANCED');
+  const [strategyMode, setStrategyMode] =
+    useState<ActiveStrategyMode>('BALANCED');
+  const [scoringWeights, setScoringWeights] = useState<ScoringWeights>(
+    SCORING_PRESETS.BALANCED,
+  );
   const [showAutoAssignModal, setShowAutoAssignModal] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
-  const [showGuide, setShowGuide] = useState(true);
 
   useEffect(() => {
     scheduleRepository.getState().then(setState);
   }, []);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+  }, [theme]);
+
+  const handleChangeLang = (nextLang: Lang) => {
+    setLang(nextLang);
+    try {
+      localStorage.setItem(LANG_STORAGE_KEY, nextLang);
+    } catch {
+      // Ignore storage restrictions in private browsing
+    }
+  };
+
+  const handleToggleTheme = () => {
+    const nextTheme: ThemeMode = theme === 'light' ? 'dark' : 'light';
+    setTheme(nextTheme);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+    } catch {
+      // Ignore storage restrictions in private browsing
+    }
+  };
+
+  const handleSelectPreset = (preset: DispatchStrategyPreset) => {
+    setStrategyMode(preset);
+    setScoringWeights(SCORING_PRESETS[preset]);
+  };
+
+  const handleChangeWeights = (nextWeights: ScoringWeights) => {
+    setScoringWeights(nextWeights);
+    setStrategyMode(detectStrategyMode(nextWeights));
+  };
 
   if (!state) return null;
 
@@ -52,30 +147,35 @@ export default function App() {
   };
 
   const handleToggleSick = (cleanerId: string) => {
-    persist(toggleCleanerSick(state, cleanerId));
+    persist(toggleCleanerSick(state, cleanerId, lang));
   };
 
   const handleAssignSubstitute = (shiftId: string, cleanerId: string) => {
-    persist(assignSubstitute(state, shiftId, cleanerId));
+    persist(assignSubstitute(state, shiftId, cleanerId, lang));
     setActiveShiftId(null);
   };
 
   const handleExecuteTwoStepSwap = (swapOption: TwoStepSwapOption) => {
-    persist(executeTwoStepSwap(swapOption, state));
+    persist(executeTwoStepSwap(swapOption, state, lang));
+    setActiveShiftId(null);
+  };
+
+  const handleExecuteTimeShiftCover = (option: TimeShiftOption) => {
+    persist(executeTimeShiftCover(option, state, lang));
     setActiveShiftId(null);
   };
 
   const handleUnassignShift = (shiftId: string) => {
-    persist(unassignShift(state, shiftId));
+    persist(unassignShift(state, shiftId, lang));
   };
 
   const handleDeleteShift = (shiftId: string) => {
-    persist(deleteShift(state, shiftId));
+    persist(deleteShift(state, shiftId, lang));
     if (activeShiftId === shiftId) setActiveShiftId(null);
   };
 
   const handleCreateShift = (newShift: Shift) => {
-    persist(createShift(state, newShift));
+    persist(createShift(state, newShift, lang));
     setShowCreateModal(false);
   };
 
@@ -92,104 +192,148 @@ export default function App() {
         activeShift,
         state.cleaners,
         state.shifts,
-        SCORING_PRESETS[strategyPreset],
+        scoringWeights,
       )
     : [];
   const hasDirectEligible = activeEvaluations.some((e) => e.eligible);
   const activeTwoStepSwaps =
     activeShift && !hasDirectEligible
-      ? findTwoStepSwaps(
-          activeShift.id,
-          state,
-          SCORING_PRESETS[strategyPreset],
-        )
+      ? findTwoStepSwaps(activeShift.id, state, scoringWeights)
       : [];
+  const activeTimeShiftOption =
+    activeShift && !hasDirectEligible && activeTwoStepSwaps.length === 0
+      ? findNextAvailableWindow(activeShift.id, state, scoringWeights)
+      : null;
   const autoAssignPlan = showAutoAssignModal
-    ? buildAutoAssignPlan(state, SCORING_PRESETS[strategyPreset])
+    ? buildAutoAssignPlan(state, scoringWeights)
     : null;
 
   const handleConfirmAutoAssign = () => {
     if (!autoAssignPlan) return;
-    persist(
-      applyAutoAssignPlan(
-        autoAssignPlan,
-        state,
-        SCORING_PRESETS[strategyPreset],
-      ),
-    );
+    persist(applyAutoAssignPlan(autoAssignPlan, state, scoringWeights, lang));
     setShowAutoAssignModal(false);
   };
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
-          <div>
-            <h1 className="text-xl font-bold text-slate-900">
-              Kotova Dispatch — Sick-Leave Coverage Demo
-            </h1>
-            <p className="text-xs text-slate-500">
-              Helsinki & Espoo • Constraint-Based Weighted Substitute Engine
-            </p>
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <header className="border-b border-[var(--border-header)] bg-[var(--bg-header)] text-[var(--text-on-header)]">
+        <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-3.5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex min-w-0 items-center gap-3">
+            <img
+              src="/kotova_logo.jpg"
+              alt="Kotova"
+              className="h-9 w-9 shrink-0 rounded-lg border border-[var(--border-header)] object-cover"
+            />
+            <div className="min-w-0">
+              <h1 className="whitespace-nowrap text-base font-bold text-[var(--text-on-header)] sm:text-lg">
+                {t(lang, 'app.title')}
+              </h1>
+              <p className="truncate text-xs text-[var(--text-on-header-muted)]">
+                {t(lang, 'app.subtitle')}
+              </p>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 lg:shrink-0 lg:flex-nowrap">
+            {/* FI | EN Language Toggle */}
+            <div
+              role="group"
+              aria-label={t(lang, 'app.languageLabel')}
+              className="inline-flex shrink-0 items-center rounded-lg border border-[var(--border-header)] bg-[var(--header-control-bg)] p-0.5"
+            >
+              <Globe className="mx-1.5 h-3.5 w-3.5 text-[var(--text-on-header-muted)]" />
+              <button
+                type="button"
+                aria-pressed={lang === 'fi'}
+                onClick={() => handleChangeLang('fi')}
+                className={`cursor-pointer rounded-md px-2 py-1 text-xs font-semibold transition ${
+                  lang === 'fi'
+                    ? 'bg-[var(--brand-primary)] text-[var(--text-on-brand)] shadow-xs'
+                    : 'text-[var(--text-on-header-muted)] hover:text-[var(--text-on-header)]'
+                }`}
+              >
+                {t(lang, 'app.langFi')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={lang === 'en'}
+                onClick={() => handleChangeLang('en')}
+                className={`cursor-pointer rounded-md px-2 py-1 text-xs font-semibold transition ${
+                  lang === 'en'
+                    ? 'bg-[var(--brand-primary)] text-[var(--text-on-brand)] shadow-xs'
+                    : 'text-[var(--text-on-header-muted)] hover:text-[var(--text-on-header)]'
+                }`}
+              >
+                {t(lang, 'app.langEn')}
+              </button>
+            </div>
+
+            {/* Light / Dark Theme Toggle */}
             <button
+              type="button"
+              onClick={handleToggleTheme}
+              aria-label={
+                theme === 'light'
+                  ? t(lang, 'app.switchToDark')
+                  : t(lang, 'app.switchToLight')
+              }
+              title={
+                theme === 'light'
+                  ? t(lang, 'app.switchToDark')
+                  : t(lang, 'app.switchToLight')
+              }
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-header)] bg-[var(--header-control-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-on-header)] transition hover:bg-[var(--header-control-hover)] sm:text-sm"
+            >
+              {theme === 'light' ? (
+                <>
+                  <Moon className="h-3.5 w-3.5" />
+                  <span>{t(lang, 'app.themeDark')}</span>
+                </>
+              ) : (
+                <>
+                  <Sun className="h-3.5 w-3.5" />
+                  <span>{t(lang, 'app.themeLight')}</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowReportModal(true)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700 transition hover:bg-indigo-100"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-header)] bg-[var(--header-control-bg)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-on-header)] transition hover:bg-[var(--header-control-hover)] sm:text-sm"
             >
-              <FileText className="h-4 w-4" />
-              Shift Briefing & PDF
+              <FileText className="h-3.5 w-3.5 shrink-0" />
+              {t(lang, 'nav.shiftBriefing')}
             </button>
+
             <button
+              type="button"
               onClick={() => setShowCreateModal(true)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition hover:bg-indigo-700"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--brand-primary)] px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-[var(--text-on-brand)] shadow-xs transition hover:bg-[var(--brand-primary-hover)] sm:text-sm"
             >
-              <Plus className="h-4 w-4" />
-              New Shift
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              {t(lang, 'nav.newShift')}
             </button>
+
             <button
+              type="button"
               onClick={handleReset}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-header)] bg-[var(--header-control-bg)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-on-header)] transition hover:bg-[var(--header-control-hover)] sm:text-sm"
             >
-              <RotateCcw className="h-4 w-4" />
-              Reset Demo Data
+              <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+              {t(lang, 'nav.resetDemo')}
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
-        {showGuide && (
-          <div className="flex items-start justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-950">
-            <div className="flex gap-2.5">
-              <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
-              <div>
-                <p className="font-semibold">Quick Test Guide (20 seconds):</p>
-                <p className="mt-0.5 text-indigo-900">
-                  1. Click <strong>Mark Sick</strong> on <strong>Maria K.</strong>{' '}
-                  → 2. Click <strong>Find Ranked Substitute</strong> on{' '}
-                  <strong>Korhonen Residence</strong> (13:00) to inspect the
-                  Pitäjänmäki office key-safe detour, and on{' '}
-                  <strong>Virtanen Family</strong> (09:30) to see a 2-step swap
-                  scenario (move Anna M.&apos;s 09:30 shift to Mikko S., then
-                  assign Anna M.).
-                </p>
-              </div>
-            </div>
-            <button
-              onClick={() => setShowGuide(false)}
-              className="cursor-pointer text-xs font-medium text-indigo-700 hover:underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-
-        <KpiStrip cleaners={state.cleaners} shifts={state.shifts} />
+      <main className="mx-auto max-w-6xl space-y-5 px-4 py-6">
+        <KpiStrip cleaners={state.cleaners} shifts={state.shifts} lang={lang} />
 
         <ShiftBoard
           cleaners={state.cleaners}
           shifts={state.shifts}
+          lang={lang}
           onToggleSick={handleToggleSick}
           onFindSubstitute={(shift) => setActiveShiftId(shift.id)}
           onUnassignShift={handleUnassignShift}
@@ -197,14 +341,18 @@ export default function App() {
           onPreviewAutoAssign={() => setShowAutoAssignModal(true)}
         />
 
-        <IntegrationLogDrawer logs={state.logs} />
+        <IntegrationLogDrawer logs={state.logs} lang={lang} />
       </main>
 
       {autoAssignPlan && (
         <AutoAssignPlanModal
           plan={autoAssignPlan}
-          strategyPreset={strategyPreset}
-          onChangeStrategyPreset={setStrategyPreset}
+          state={state}
+          strategyMode={strategyMode}
+          weights={scoringWeights}
+          lang={lang}
+          onSelectPreset={handleSelectPreset}
+          onChangeWeights={handleChangeWeights}
           onConfirm={handleConfirmAutoAssign}
           onClose={() => setShowAutoAssignModal(false)}
         />
@@ -215,10 +363,15 @@ export default function App() {
           shift={activeShift}
           evaluations={activeEvaluations}
           twoStepSwaps={activeTwoStepSwaps}
-          strategyPreset={strategyPreset}
-          onChangeStrategyPreset={setStrategyPreset}
+          timeShiftOption={activeTimeShiftOption}
+          strategyMode={strategyMode}
+          weights={scoringWeights}
+          lang={lang}
+          onSelectPreset={handleSelectPreset}
+          onChangeWeights={handleChangeWeights}
           onAssign={handleAssignSubstitute}
           onExecuteTwoStepSwap={handleExecuteTwoStepSwap}
+          onExecuteTimeShiftCover={handleExecuteTimeShiftCover}
           onClose={() => setActiveShiftId(null)}
         />
       )}
@@ -227,6 +380,7 @@ export default function App() {
         <CreateShiftModal
           cleaners={state.cleaners}
           shifts={state.shifts}
+          lang={lang}
           onCreate={handleCreateShift}
           onClose={() => setShowCreateModal(false)}
         />
@@ -235,6 +389,7 @@ export default function App() {
       {showReportModal && (
         <ShiftReportModal
           state={state}
+          lang={lang}
           onClose={() => setShowReportModal(false)}
         />
       )}

@@ -2,14 +2,27 @@ import { useState } from 'react';
 import { X } from 'lucide-react';
 import type { Cleaner, District, KeyLocation, Shift } from '../../shared/types';
 import { DISTRICTS } from '../../shared/travelMatrix';
+import {
+  type Lang,
+  formatDisqualificationBlock,
+  t,
+  translateKeyLocation,
+} from '../../i18n';
 import { evaluateSubstitutes } from '../reassignment/substituteEngine';
 
 interface CreateShiftModalProps {
   cleaners: Cleaner[];
   shifts: Shift[];
+  lang?: Lang;
   onCreate: (shift: Shift) => void;
   onClose: () => void;
 }
+
+const KEY_LOCATIONS: readonly KeyLocation[] = [
+  'CUSTOMER_HOME',
+  'OFFICE',
+  'CLEANER',
+];
 
 function parseTimeToMinutes(timeStr: string): number {
   const [h, m] = timeStr.split(':').map(Number);
@@ -19,6 +32,7 @@ function parseTimeToMinutes(timeStr: string): number {
 export function CreateShiftModal({
   cleaners,
   shifts,
+  lang = 'en',
   onCreate,
   onClose,
 }: CreateShiftModalProps) {
@@ -31,20 +45,22 @@ export function CreateShiftModal({
   const [hasPets, setHasPets] = useState(false);
   const [requiresCar, setRequiresCar] = useState(false);
   const [keyLocation, setKeyLocation] = useState<KeyLocation>('CUSTOMER_HOME');
-  const [keyInfo, setKeyInfo] = useState('Door code 1234');
+  const [keyInfo, setKeyInfo] = useState(
+    t(lang, 'createShiftModal.defaultKeyInfo'),
+  );
   const [error, setError] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!customerName.trim() || !address.trim()) {
-      setError('Customer name and address are required.');
+      setError(t(lang, 'createShiftModal.errRequired'));
       return;
     }
 
     const startMinutes = parseTimeToMinutes(startTime);
     const endMinutes = parseTimeToMinutes(endTime);
     if (endMinutes <= startMinutes) {
-      setError('End time must be after start time.');
+      setError(t(lang, 'createShiftModal.errEndAfterStart'));
       return;
     }
 
@@ -64,7 +80,7 @@ export function CreateShiftModal({
       hasPets,
       requiresCar,
       keyLocation,
-      keyInfo: keyInfo.trim() || 'Customer home',
+      keyInfo: keyInfo.trim() || t(lang, 'createShiftModal.fallbackKeyInfo'),
     };
 
     if (cleanerId) {
@@ -74,8 +90,14 @@ export function CreateShiftModal({
         shifts,
       );
       if (evaluation && !evaluation.eligible) {
+        const reasons = evaluation.disqualificationBlocks
+          .map((block) => formatDisqualificationBlock(lang, block))
+          .join('; ');
         setError(
-          `Cannot assign ${evaluation.cleanerName}: ${evaluation.disqualificationReasons.join('; ')}`,
+          t(lang, 'createShiftModal.errCannotAssign', {
+            cleaner: evaluation.cleanerName,
+            reasons,
+          }),
         );
         return;
       }
@@ -84,62 +106,70 @@ export function CreateShiftModal({
     onCreate(newShift);
   };
 
+  const fieldClassName =
+    'w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-[var(--text-primary)] focus:border-[var(--brand-primary)] focus:outline-none';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-      <div className="w-full max-w-md rounded-2xl bg-white shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-200 p-5">
-          <h2 className="text-lg font-semibold text-slate-900">
-            Create New Cleaning Shift
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4"
+      style={{ backgroundColor: 'var(--backdrop)' }}
+    >
+      <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl">
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] p-4 sm:p-5">
+          <h2 className="text-lg font-semibold text-[var(--text-primary)]">
+            {t(lang, 'createShiftModal.title')}
           </h2>
           <button
+            type="button"
             onClick={onClose}
-            className="cursor-pointer rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            aria-label={t(lang, 'createShiftModal.cancel')}
+            className="cursor-pointer rounded-lg p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 p-5 text-sm">
+        <form onSubmit={handleSubmit} className="space-y-4 p-4 text-sm sm:p-5">
           {error && (
-            <p className="rounded-lg bg-red-50 p-2.5 text-xs font-medium text-red-700">
+            <p className="rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] p-2.5 text-xs font-medium text-[var(--status-danger-text)]">
               {error}
             </p>
           )}
 
           <div>
-            <label className="mb-1 block font-medium text-slate-700">
-              Customer Name
+            <label className="mb-1 block font-medium text-[var(--text-primary)]">
+              {t(lang, 'createShiftModal.customerName')}
             </label>
             <input
               type="text"
               value={customerName}
               onChange={(e) => setCustomerName(e.target.value)}
-              placeholder="e.g., Lindqvist Family"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-indigo-500 focus:outline-none"
+              placeholder={t(lang, 'createShiftModal.customerPlaceholder')}
+              className={fieldClassName}
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block font-medium text-slate-700">
-                Street Address
+              <label className="mb-1 block font-medium text-[var(--text-primary)]">
+                {t(lang, 'createShiftModal.address')}
               </label>
               <input
                 type="text"
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
-                placeholder="e.g., Vaasankatu 12"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-indigo-500 focus:outline-none"
+                placeholder={t(lang, 'createShiftModal.addressPlaceholder')}
+                className={fieldClassName}
               />
             </div>
             <div>
-              <label className="mb-1 block font-medium text-slate-700">
-                District
+              <label className="mb-1 block font-medium text-[var(--text-primary)]">
+                {t(lang, 'createShiftModal.district')}
               </label>
               <select
                 value={district}
                 onChange={(e) => setDistrict(e.target.value as District)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 focus:border-indigo-500 focus:outline-none"
+                className={fieldClassName}
               >
                 {DISTRICTS.map((d) => (
                   <option key={d} value={d}>
@@ -152,39 +182,41 @@ export function CreateShiftModal({
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="mb-1 block font-medium text-slate-700">
-                Start Time
+              <label className="mb-1 block font-medium text-[var(--text-primary)]">
+                {t(lang, 'createShiftModal.startTime')}
               </label>
               <input
                 type="time"
                 value={startTime}
                 onChange={(e) => setStartTime(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-indigo-500 focus:outline-none"
+                className={`${fieldClassName} tabular-nums`}
               />
             </div>
             <div>
-              <label className="mb-1 block font-medium text-slate-700">
-                End Time
+              <label className="mb-1 block font-medium text-[var(--text-primary)]">
+                {t(lang, 'createShiftModal.endTime')}
               </label>
               <input
                 type="time"
                 value={endTime}
                 onChange={(e) => setEndTime(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-indigo-500 focus:outline-none"
+                className={`${fieldClassName} tabular-nums`}
               />
             </div>
           </div>
 
           <div>
-            <label className="mb-1 block font-medium text-slate-700">
-              Assign Cleaner (leave blank for Needs Cover)
+            <label className="mb-1 block font-medium text-[var(--text-primary)]">
+              {t(lang, 'createShiftModal.assignCleaner')}
             </label>
             <select
               value={assignedCleanerId}
               onChange={(e) => setAssignedCleanerId(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 focus:border-indigo-500 focus:outline-none"
+              className={fieldClassName}
             >
-              <option value="">Unassigned (Needs Cover)</option>
+              <option value="">
+                {t(lang, 'createShiftModal.unassignedOption')}
+              </option>
               {cleaners
                 .filter((c) => c.status === 'AVAILABLE')
                 .map((c) => (
@@ -197,66 +229,68 @@ export function CreateShiftModal({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block font-medium text-slate-700">
-                Key Custody
+              <label className="mb-1 block font-medium text-[var(--text-primary)]">
+                {t(lang, 'createShiftModal.keyCustody')}
               </label>
               <select
                 value={keyLocation}
                 onChange={(e) => setKeyLocation(e.target.value as KeyLocation)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 focus:border-indigo-500 focus:outline-none"
+                className={fieldClassName}
               >
-                <option value="CUSTOMER_HOME">Customer home / code</option>
-                <option value="OFFICE">Office key safe</option>
-                <option value="CLEANER">Assigned cleaner holds key</option>
+                {KEY_LOCATIONS.map((loc) => (
+                  <option key={loc} value={loc}>
+                    {translateKeyLocation(lang, loc)}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
-              <label className="mb-1 block font-medium text-slate-700">
-                Access / Key Info
+              <label className="mb-1 block font-medium text-[var(--text-primary)]">
+                {t(lang, 'createShiftModal.keyInfo')}
               </label>
               <input
                 type="text"
                 value={keyInfo}
                 onChange={(e) => setKeyInfo(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-indigo-500 focus:outline-none"
+                className={fieldClassName}
               />
             </div>
           </div>
 
-          <div className="flex gap-5 pt-1">
-            <label className="inline-flex cursor-pointer items-center gap-2 text-slate-700">
+          <div className="flex flex-wrap gap-5 pt-1">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--text-primary)]">
               <input
                 type="checkbox"
                 checked={hasPets}
                 onChange={(e) => setHasPets(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                className="h-4 w-4 rounded border-[var(--border-subtle)] accent-[var(--brand-primary)]"
               />
-              Has pets
+              {t(lang, 'createShiftModal.hasPets')}
             </label>
-            <label className="inline-flex cursor-pointer items-center gap-2 text-slate-700">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--text-primary)]">
               <input
                 type="checkbox"
                 checked={requiresCar}
                 onChange={(e) => setRequiresCar(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                className="h-4 w-4 rounded border-[var(--border-subtle)] accent-[var(--brand-primary)]"
               />
-              Requires car
+              {t(lang, 'createShiftModal.requiresCar')}
             </label>
           </div>
 
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
+          <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] pt-4">
             <button
               type="button"
               onClick={onClose}
-              className="cursor-pointer rounded-lg border border-slate-300 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
+              className="cursor-pointer rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2 font-medium text-[var(--text-primary)] transition hover:border-[var(--brand-primary)]"
             >
-              Cancel
+              {t(lang, 'createShiftModal.cancel')}
             </button>
             <button
               type="submit"
-              className="cursor-pointer rounded-lg bg-indigo-600 px-4 py-2 font-medium text-white hover:bg-indigo-700"
+              className="cursor-pointer rounded-lg bg-[var(--brand-primary)] px-4 py-2 font-medium text-[var(--text-on-brand)] transition hover:bg-[var(--brand-primary-hover)]"
             >
-              Create Shift
+              {t(lang, 'createShiftModal.submit')}
             </button>
           </div>
         </form>

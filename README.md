@@ -1,97 +1,33 @@
-# Kotova Dispatch — Sick-Leave Coverage & Shift Reassignment Demo
+# Kotova Dispatch
 
-A browser-based operational dispatch prototype built for **Kotova** to automate last-minute sick-leave shift coverage, outbound SMS notifications, and daily supervisor reporting across residential cleaning operations in Helsinki and Espoo.
+A same-day emergency shift dispatch tool for home-cleaning operations in Helsinki and Espoo. When a cleaner calls in sick, it finds valid replacements, checks key handoffs and travel gaps, and prepares the cleaner and customer SMS updates.
 
-* **Live Demo:** *(Add your Vercel URL here after deploying)*
-* **Credentials:** None required — opens directly into a pre-seeded supervisor workspace.
+**Live Demo:** *https://kotova-shift-demo-five.vercel.app*
 
----
+**Quick test (3 steps):**
+1. Click **Mark Sick** on **Maria K.** to uncover her morning and afternoon shifts.
+2. Inspect an uncovered shift with **Find Ranked Substitute** (like the 09:30 2-step swap or the 13:00 office key pickup), or click **Auto-Cover All** to review and apply the full plan.
+3. Check the **Integration & SMS Log** at the bottom or open **Briefing & PDF** in the top bar. *(Optional: mark **Anna M.** sick too to trigger the automated same-day time-shift fallback.)*
 
-## Business Problem & Value
+## How it works
 
-When a cleaner calls in sick early in the morning, supervisors typically scramble across spreadsheets, maps, and SMS threads to find a replacement who:
-1. Has no overlapping shifts or impossible transit gaps between districts.
-2. Matches customer constraints (e.g., pet allergies, car requirements).
-3. Knows the customer's home, protecting **customer satisfaction** (*tyytyväiset asiakkaat*) while respecting **employee well-being** (*hyvinvoivat työntekijät*) through realistic travel buffers and a `7.5h` daily workload target.
+- **3-tier escalation solver:** Tries **Direct Cover** first, escalates to a **2-Step Chain Swap** (moving an available colleague and backfilling their slot) if everyone is busy, and falls back to the **next available same-day window** (in 15-minute steps up to 18:00) if no same-time cover exists.
+- **Key-custody & detour math:** Tracks whether a key is at the customer's home, with a cleaner, or in the office safe. Office pickups—or spare keys held by a sick cleaner—add a 15-minute detour to the required travel buffer.
+- **Hard constraints & scoring presets:** Enforces pet allergies, car requirements, overlapping shifts, transit buffers, and a 7.5-hour daily cap on swaps/time-shifts. Inside the assignment modals, you can switch between **Balanced**, **Fastest Arrival**, **Customer Continuity**, or custom weight sliders.
+- **Human-in-the-loop confirmation:** **Auto-Cover All** shows the full proposed plan, key detours, and queued SMS count before anything is applied to the board.
+- **Bilingual UI & simulated SMS log:** Supports full **EN / FI** translation, light/dark mode, and generates Cleaner and Customer SMS entries with deterministic idempotency keys.
 
-This prototype turns that manual triage into a transparent, auditable workflow:
-* Marking a cleaner sick flags active shifts as `NEEDS_COVER` while leaving already `COMPLETED` shifts locked for payroll and billing integrity.
-* Eligible substitutes are ranked via a **Constraint-Based Weighted Scoring Engine** with transparent point breakdowns.
-* Assigning a substitute generates structured SMS notifications with idempotency keys for both the cleaner and the customer, and updates a printable **Daily Shift Briefing & PDF** report.
+## Scope & Tradeoffs
 
----
+- **No multi-week calendar:** Sick-leave triage happens at 07:00 for that day's schedule. Keeping the view focused on today avoids calendar clutter and lets shift times stay as exact minutes from midnight.
+- **Seeded browser state instead of a database:** The app starts with realistic Helsinki/Espoo seed data stored in `localStorage` behind a small repository interface, so reviewers can test everything immediately with zero setup and hit **Reset** anytime.
+- **Static district travel matrix instead of a maps API:** Travel times between districts and the 15-minute office key detour live in a simple lookup table rather than an external routing API, which keeps the solver fast, offline-safe, and easy to unit-test.
+- **Simulated SMS & print-to-PDF briefing:** Messages and daily briefings are built deterministically in the browser rather than calling paid SMS gateways or LLM endpoints.
 
-## Quick Start (Local Development)
-
-No database, Docker container, or `.env` configuration is required.
+## Run Locally
 
 ```bash
 npm install
 npm run dev
-```
-
-Run the unit test suite (Vitest):
-
-```bash
 npm test
 ```
-
-Create a production build:
-
-```bash
-npm run build
-```
-
----
-
-## How the Scoring Engine Works
-
-Candidate evaluation runs in two deterministic phases inside `src/features/reassignment/substituteEngine.ts`:
-
-### 1. Hard Constraints (Binary Pass / Disqualify)
-Any failure immediately disqualifies the candidate and surfaces the exact operational reason in the UI:
-* **Availability:** Cleaner status must be `AVAILABLE`.
-* **Customer Requirements:** Disqualifies cleaners with `hasPetAllergy` on homes with pets, or cleaners without a car on `requiresCar` shifts.
-* **Time Overlap:** Rejects cleaners with an active shift overlapping the target window.
-* **Transit Feasibility (Previous & Next Shift):** Checks travel time from the cleaner's preceding shift *and* to their following shift against available buffer gaps.
-
-### 2. Soft Weighted Scoring (Eligible Candidates)
-Eligible candidates start at a **50 pt** base score and accumulate transparent adjustments:
-* **House Familiarity (`+15 pts` per prior visit, capped at `+30 pts`):** Rewards cleaners who have cleaned the exact home before, allowing a familiar cleaner 10–15 minutes away to outrank an unfamiliar cleaner in the same district.
-* **Proximity from Previous Shift (`-10` to `+25 pts`):** Rewards short transit from the prior job (or `+25 pts` if it is their first shift of the day).
-* **Proximity to Next Shift (`-10` to `+15 pts`):** Rewards smooth routing into their next scheduled job (or `+15 pts` if no shift follows).
-* **Daily Workload Balance (`-10 pts`):** Soft penalty if accepting the shift pushes total daily work past `7.5h`.
-
----
-
-## Key Capabilities & Domain Guardrails
-
-* **Cascading Sick-Leave Handling:** Reassigning a shift updates `assignedCleanerId` while preserving `regularCleanerId`; if the substitute also calls in sick, covered shifts cleanly return to `NEEDS_COVER`.
-* **Immutable Historical Records:** Completed shifts (`COMPLETED`) cannot be unassigned or deleted, protecting historical work logs and daily hours.
-* **Idempotent Notification Payloads:** Outbound cleaner and customer notifications include deterministic `idempotencyKey` identifiers (`assign-{shiftId}-{cleanerId}-{recipient}`) and calm, non-alarmist customer copy.
-* **Deterministic Daily Briefing & PDF Export:** Generates a structured supervisor summary directly from live state with native print-to-PDF support (`@media print`), intentionally avoiding unnecessary LLM wrappers or exposed frontend API keys for structured tabular data.
-* **Intentional Scope Boundaries:** HR worker onboarding is kept out of scope so the interface stays focused on real-time morning dispatch triage.
-
----
-
-## Architecture & Engineering Trade-offs
-
-* **Feature-Based Structure:** Code is organized by domain capability (`src/features/schedule`, `src/features/reassignment`, `src/features/integrations`, `src/features/reporting`) with Vitest unit tests co-located next to pure business logic.
-* **Integer Time Representation:** Shift start/end times are stored as minutes from midnight (`09:30` = `570`), avoiding timezone drift and keeping overlap and transit-gap calculations exact.
-* **Isolated Sandbox via Repository Pattern:** State is persisted behind an async `ScheduleRepository` interface (`src/shared/scheduleRepository.ts`) backed by `localStorage`. Each reviewer gets an isolated sandbox that survives refreshes (with a one-click **Reset Demo Data** button), while keeping the domain and UI decoupled from storage so swapping in a PostgreSQL/REST backend requires changing a single adapter.
-* **Deterministic District Travel Matrix:** Inter-district transit times (`src/shared/travelMatrix.ts`) use a static lookup table rather than live routing APIs to guarantee zero latency, offline determinism, and reliable unit tests.
-
----
-
-## Engineering & AI Workflow
-
-AI tooling was used to accelerate React and Tailwind UI scaffolding while domain modeling, constraint weights, edge-case resolution (cascading sick-leave reassignments, new-shift vs. cover notification copy, immutable completed shifts), and test assertions were designed, reviewed, and verified manually via TypeScript strict checks and Vitest unit tests.
-
----
-
-## Production Next Steps
-
-If evolving this prototype into Kotova's production ERP:
-1. **PostgreSQL + REST API Adapter:** Implement `HttpScheduleRepository` against Kotova's backend database with optimistic concurrency locking so two dispatchers cannot assign the same uncovered shift simultaneously.
-2. **Two-Way SMS Offer Flow:** Replace instant assignment with automated SMS offer broadcasts (`ACCEPTED` / `DECLINED` webhooks) backed by the generated idempotency keys.
-3. **HSL Digitransit / Routing Integration:** Swap `getTravelTimeMinutes()` for real-time public transit and driving duration lookups cached per postal code pair.

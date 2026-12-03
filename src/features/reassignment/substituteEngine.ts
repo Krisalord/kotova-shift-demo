@@ -12,6 +12,7 @@ import type {
   ScoringWeights,
   Shift,
   SubstituteEvaluation,
+  TimeShiftOption,
   TwoStepSwapOption,
   UnresolvedShiftPlanItem,
 } from '../../shared/types';
@@ -23,6 +24,8 @@ import {
 } from '../../shared/travelMatrix';
 
 export const MAX_DAILY_WORK_MINUTES = 450; // 7.5 hours
+export const SAME_DAY_CUTOFF_MINUTES = 18 * 60; // 18:00
+export const TIME_SHIFT_STEP_MINUTES = 15;
 
 export const SCORING_PRESETS: Record<DispatchStrategyPreset, ScoringWeights> = {
   BALANCED: {
@@ -87,6 +90,60 @@ export function normalizeWeights(weights: ScoringWeights): ScoringWeights {
     keyReadiness: floors[2],
     workloadBalance: floors[3],
   };
+}
+
+export function rebalanceWeights(
+  currentWeights: ScoringWeights,
+  changedKey: keyof ScoringWeights,
+  nextValue: number,
+): ScoringWeights {
+  const clampedTarget = Number.isFinite(nextValue)
+    ? Math.max(0, Math.min(100, Math.round(nextValue)))
+    : 0;
+  const remainingBudget = 100 - clampedTarget;
+  const otherKeys = WEIGHT_KEYS.filter((k) => k !== changedKey);
+
+  if (remainingBudget === 0) {
+    return {
+      proximity: changedKey === 'proximity' ? 100 : 0,
+      continuity: changedKey === 'continuity' ? 100 : 0,
+      keyReadiness: changedKey === 'keyReadiness' ? 100 : 0,
+      workloadBalance: changedKey === 'workloadBalance' ? 100 : 0,
+    };
+  }
+
+  const sanitizedOthers = otherKeys.map((k) => {
+    const val = currentWeights[k];
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  });
+  const otherSum = sanitizedOthers.reduce((sum, v) => sum + v, 0);
+
+  const exactOthers =
+    otherSum === 0
+      ? otherKeys.map(() => remainingBudget / otherKeys.length)
+      : sanitizedOthers.map((v) => (v / otherSum) * remainingBudget);
+
+  const floors = exactOthers.map((v) => Math.floor(v));
+  const leftover = remainingBudget - floors.reduce((sum, v) => sum + v, 0);
+  const order = exactOthers
+    .map((v, index) => ({ index, frac: v - floors[index] }))
+    .sort((a, b) => b.frac - a.frac || a.index - b.index);
+
+  for (let i = 0; i < leftover; i++) {
+    floors[order[i].index] += 1;
+  }
+
+  const next: ScoringWeights = {
+    proximity: 0,
+    continuity: 0,
+    keyReadiness: 0,
+    workloadBalance: 0,
+  };
+  next[changedKey] = clampedTarget;
+  otherKeys.forEach((k, idx) => {
+    next[k] = floors[idx];
+  });
+  return next;
 }
 
 export interface SubstituteEngineOptions {
@@ -433,6 +490,8 @@ function calculateSoftScore(
 
   if (previousVisits > 0) {
     reasons.push({
+      code: 'CONTINUITY_VISITS',
+      params: { count: previousVisits },
       label: `Cleaned here ${previousVisits}x before`,
       points: Math.round(continuityFactor * weights.continuity),
     });
@@ -441,10 +500,13 @@ function calculateSoftScore(
   reasons.push(
     prevShift
       ? {
+          code: 'TRAVEL_FROM_PREV',
+          params: { minutes: prevTravel, district: prevShift.district },
           label: `${prevTravel} min travel from ${prevShift.district}`,
           points: Math.round(prevFactor * 0.65 * weights.proximity),
         }
       : {
+          code: 'FIRST_SHIFT_OF_DAY',
           label: 'First shift of the day',
           points: Math.round(0.65 * weights.proximity),
         },
@@ -453,10 +515,13 @@ function calculateSoftScore(
   reasons.push(
     nextShift
       ? {
+          code: 'TRAVEL_TO_NEXT',
+          params: { minutes: nextTravel, district: nextShift.district },
           label: `${nextTravel} min travel to ${nextShift.district}`,
           points: Math.round(nextFactor * 0.35 * weights.proximity),
         }
       : {
+          code: 'NO_FOLLOWING_CONFLICT',
           label: 'No following shift conflict',
           points: Math.round(0.35 * weights.proximity),
         },
@@ -464,20 +529,29 @@ function calculateSoftScore(
 
   if (requiresKeyPickup) {
     reasons.push({
+      code: 'KEY_DETOUR_REQUIRED',
+      params: { minutes: keyDetourMinutes },
       label: `Office key-safe detour (+${keyDetourMinutes} min)`,
       points: Math.round(keyReadinessFactor * weights.keyReadiness),
     });
   } else {
     reasons.push({
+      code: 'DIRECT_KEY_ACCESS',
       label: 'Direct key access (0 min detour)',
       points: weights.keyReadiness,
     });
   }
 
   if (projectedMinutes > MAX_DAILY_WORK_MINUTES) {
-    reasons.push({ label: 'Exceeds 7.5h daily workload', points: -10 });
+    reasons.push({
+      code: 'EXCEEDS_DAILY_WORKLOAD',
+      label: 'Exceeds 7.5h daily workload',
+      points: -10,
+    });
   } else {
     reasons.push({
+      code: 'WORKLOAD_HEADROOM',
+      params: { hours: Math.round((projectedMinutes / 60) * 10) / 10 },
       label: `Workload headroom (${Math.round((projectedMinutes / 60) * 10) / 10}h / 7.5h)`,
       points: Math.round(workloadBalanceFactor * weights.workloadBalance),
     });
@@ -486,7 +560,7 @@ function calculateSoftScore(
   return { score, scoreBreakdown, reasons };
 }
 
-function exceedsDailyWorkLimit(
+export function exceedsDailyWorkLimit(
   cleanerId: string,
   addedShift: Shift,
   shifts: Shift[],
@@ -690,10 +764,12 @@ export function buildAutoAssignPlan(
     });
 
   const steps: AutoAssignPlanStep[] = [];
+  const timeShiftCovers: TimeShiftOption[] = [];
   const unresolvedShifts: UnresolvedShiftPlanItem[] = [];
 
   let directMovesCount = 0;
   let twoStepSwapsCount = 0;
+  let timeShiftCoversCount = 0;
   let totalKeyDetourMinutes = 0;
   let keyPickupCount = 0;
   let queuedSmsCount = 0;
@@ -802,6 +878,34 @@ export function buildAutoAssignPlan(
       continue;
     }
 
+    const timeShiftOption = findNextAvailableWindow(
+      shift.id,
+      simState,
+      optionsOrWeights,
+    );
+    if (timeShiftOption) {
+      timeShiftCovers.push(timeShiftOption);
+
+      simState.shifts = simState.shifts.map((s) =>
+        s.id === shift.id
+          ? {
+              ...s,
+              startMinutes: timeShiftOption.newStartTime,
+              endMinutes: timeShiftOption.newEndTime,
+              assignedCleanerId: timeShiftOption.candidate.cleanerId,
+              expectedCleanerId: timeShiftOption.candidate.cleanerId,
+              status: 'SCHEDULED' as const,
+            }
+          : s,
+      );
+
+      timeShiftCoversCount += 1;
+      totalKeyDetourMinutes += timeShiftOption.candidate.keyDetourMinutes;
+      if (timeShiftOption.candidate.requiresKeyPickup) keyPickupCount += 1;
+      queuedSmsCount += 2;
+      continue;
+    }
+
     const blockCodesSet = new Set<DisqualificationReasonCode>();
     for (const candidate of evals) {
       for (const block of candidate.disqualificationBlocks) {
@@ -826,15 +930,77 @@ export function buildAutoAssignPlan(
 
   return {
     steps,
+    timeShiftCovers,
     unresolvedShifts,
     summary: {
       totalUncovered: uncoveredOrdered.length,
       directMovesCount,
       twoStepSwapsCount,
+      timeShiftCoversCount,
+      totalCoveredCount:
+        directMovesCount + twoStepSwapsCount + timeShiftCoversCount,
       unresolvedCount: unresolvedShifts.length,
       totalKeyDetourMinutes,
       keyPickupCount,
       queuedSmsCount,
     },
   };
+}
+
+export function findNextAvailableWindow(
+  shiftId: string,
+  state: AppState,
+  optionsOrWeights?: SubstituteEngineOptions | ScoringWeights,
+): TimeShiftOption | null {
+  const targetShift = state.shifts.find((s) => s.id === shiftId);
+  if (!targetShift || targetShift.status !== 'NEEDS_COVER') {
+    return null;
+  }
+
+  const duration = targetShift.endMinutes - targetShift.startMinutes;
+  if (duration <= 0) {
+    return null;
+  }
+
+  for (
+    let candidateStart = targetShift.startMinutes + TIME_SHIFT_STEP_MINUTES;
+    candidateStart + duration <= SAME_DAY_CUTOFF_MINUTES;
+    candidateStart += TIME_SHIFT_STEP_MINUTES
+  ) {
+    const candidateEnd = candidateStart + duration;
+    const shiftedTarget: Shift = {
+      ...targetShift,
+      startMinutes: candidateStart,
+      endMinutes: candidateEnd,
+    };
+
+    const bestCandidate = evaluateSubstitutes(
+      shiftedTarget,
+      state.cleaners,
+      state.shifts,
+      optionsOrWeights,
+    ).find(
+      (candidate) =>
+        candidate.eligible &&
+        !exceedsDailyWorkLimit(
+          candidate.cleanerId,
+          shiftedTarget,
+          state.shifts,
+        ),
+    );
+
+    if (bestCandidate) {
+      return {
+        shiftId: targetShift.id,
+        originalStartMinutes: targetShift.startMinutes,
+        originalEndMinutes: targetShift.endMinutes,
+        newStartTime: candidateStart,
+        newEndTime: candidateEnd,
+        delayMinutes: candidateStart - targetShift.startMinutes,
+        candidate: bestCandidate,
+      };
+    }
+  }
+
+  return null;
 }

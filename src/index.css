@@ -1,6 +1,168 @@
 @import "tailwindcss";
 
+:root {
+  color-scheme: light;
+  --bg-canvas: #f4f5f7;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f8fafc;
+  --border-subtle: #e2e8f0;
+  --bg-header: #1e3a8a;
+  --border-header: rgba(255, 255, 255, 0.16);
+  --header-control-bg: rgba(255, 255, 255, 0.12);
+  --header-control-hover: rgba(255, 255, 255, 0.22);
+  --text-on-header: #ffffff;
+  --text-on-header-muted: #dbeafe;
+  --brand-navy: #1e3a8a;
+  --brand-primary: #3b82f6;
+  --brand-primary-hover: #2563eb;
+  --brand-soft-bg: #eff6ff;
+  --brand-soft-border: #bfdbfe;
+  --brand-soft-text: #1d4ed8;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --text-on-brand: #ffffff;
+  --status-ok: #10b981;
+  --status-ok-bg: #ecfdf5;
+  --status-ok-border: #a7f3d0;
+  --status-ok-text: #047857;
+  --status-warn: #f59e0b;
+  --status-warn-bg: #fffbeb;
+  --status-warn-border: #fde68a;
+  --status-warn-text: #b45309;
+  --status-danger: #ef4444;
+  --status-danger-bg: #fef2f2;
+  --status-danger-border: #fecaca;
+  --status-danger-text: #b91c1c;
+  --backdrop: rgba(15, 23, 42, 0.55);
+  --slider-track-bg: #cbd5e1;
+  --slider-thumb-border: #ffffff;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #0f1115;
+  --bg-surface: #171a21;
+  --bg-elevated: #1f242d;
+  --border-subtle: #2a303c;
+  --bg-header: #171a21;
+  --border-header: #2a303c;
+  --header-control-bg: #1f242d;
+  --header-control-hover: #2a303c;
+  --text-on-header: #f3f4f6;
+  --text-on-header-muted: #9ca3af;
+  --brand-navy: #1e3a8a;
+  --brand-primary: #3b82f6;
+  --brand-primary-hover: #60a5fa;
+  --brand-soft-bg: rgba(59, 130, 246, 0.16);
+  --brand-soft-border: rgba(59, 130, 246, 0.36);
+  --brand-soft-text: #93c5fd;
+  --text-primary: #f3f4f6;
+  --text-secondary: #9ca3af;
+  --text-muted: #6b7280;
+  --text-on-brand: #ffffff;
+  --status-ok: #10b981;
+  --status-ok-bg: rgba(16, 185, 129, 0.14);
+  --status-ok-border: rgba(16, 185, 129, 0.35);
+  --status-ok-text: #34d399;
+  --status-warn: #f59e0b;
+  --status-warn-bg: rgba(245, 158, 11, 0.14);
+  --status-warn-border: rgba(245, 158, 11, 0.35);
+  --status-warn-text: #fbbf24;
+  --status-danger: #ef4444;
+  --status-danger-bg: rgba(239, 68, 68, 0.14);
+  --status-danger-border: rgba(239, 68, 68, 0.35);
+  --status-danger-text: #f87171;
+  --backdrop: rgba(0, 0, 0, 0.72);
+  --slider-track-bg: #2a303c;
+  --slider-thumb-border: #0f1115;
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+input[type="range"].kotova-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: var(--slider-track-bg);
+  accent-color: var(--brand-primary);
+  outline: none;
+}
+
+input[type="range"].kotova-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: transparent;
+}
+
+input[type="range"].kotova-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -5px;
+  border-radius: 9999px;
+  background: var(--brand-primary);
+  border: 2px solid var(--slider-thumb-border);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+input[type="range"].kotova-slider:hover::-webkit-slider-thumb {
+  background: var(--brand-primary-hover);
+  transform: scale(1.08);
+}
+
+input[type="range"].kotova-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px var(--brand-soft-border);
+}
+
+input[type="range"].kotova-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--slider-track-bg);
+}
+
+input[type="range"].kotova-slider::-moz-range-progress {
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--brand-primary);
+}
+
+input[type="range"].kotova-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--brand-primary);
+  border: 2px solid var(--slider-thumb-border);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+input[type="range"].kotova-slider:hover::-moz-range-thumb {
+  background: var(--brand-primary-hover);
+  transform: scale(1.08);
+}
+
 @media print {
+  :root,
+  [data-theme="dark"] {
+    --bg-canvas: #ffffff;
+    --bg-surface: #ffffff;
+    --bg-elevated: #f8fafc;
+    --border-subtle: #e2e8f0;
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #64748b;
+  }
+
   body * {
     visibility: hidden;
   }
@@ -17,6 +179,8 @@
     width: 100%;
     overflow: visible !important;
     padding: 0 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
   }
 
   .no-print {

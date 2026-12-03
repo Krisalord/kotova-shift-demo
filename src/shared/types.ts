@@ -46,9 +46,22 @@ export interface Shift {
   notes?: string;
 }
 
+export type ScoreReasonCode =
+  | 'CONTINUITY_VISITS'
+  | 'TRAVEL_FROM_PREV'
+  | 'FIRST_SHIFT_OF_DAY'
+  | 'TRAVEL_TO_NEXT'
+  | 'NO_FOLLOWING_CONFLICT'
+  | 'KEY_DETOUR_REQUIRED'
+  | 'DIRECT_KEY_ACCESS'
+  | 'EXCEEDS_DAILY_WORKLOAD'
+  | 'WORKLOAD_HEADROOM';
+
 export interface ScoreReason {
   label: string;
   points: number;
+  code?: ScoreReasonCode;
+  params?: Record<string, string | number>;
 }
 
 export interface ScoringWeights {
@@ -166,6 +179,16 @@ export interface TwoStepSwapOption {
   combinedScore: number;
 }
 
+export interface TimeShiftOption {
+  shiftId: string;
+  originalStartMinutes: number;
+  originalEndMinutes: number;
+  newStartTime: number;
+  newEndTime: number;
+  delayMinutes: number;
+  candidate: SubstituteEvaluation;
+}
+
 export interface DirectAssignStep {
   kind: 'DIRECT';
   shiftId: string;
@@ -213,6 +236,8 @@ export interface AutoAssignPlanSummary {
   totalUncovered: number;
   directMovesCount: number;
   twoStepSwapsCount: number;
+  timeShiftCoversCount: number;
+  totalCoveredCount: number;
   unresolvedCount: number;
   totalKeyDetourMinutes: number;
   keyPickupCount: number;
@@ -221,6 +246,7 @@ export interface AutoAssignPlanSummary {
 
 export interface AutoAssignPlan {
   steps: AutoAssignPlanStep[];
+  timeShiftCovers: TimeShiftOption[];
   unresolvedShifts: UnresolvedShiftPlanItem[];
   summary: AutoAssignPlanSummary;
 }

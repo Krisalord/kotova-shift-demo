@@ -4,16 +4,25 @@ import type {
   CleanerStatus,
   ScoringWeights,
   Shift,
+  TimeShiftOption,
   TwoStepSwapOption,
 } from '../../shared/types';
 import {
+  OFFICE_KEY_DETOUR_MINUTES,
+  calculateKeyPickupDetour,
+} from '../../shared/travelMatrix';
+import { type Lang, t } from '../../i18n';
+import {
+  buildCustomerCancellationSms,
   buildReassignmentNotifications,
   buildSickLeaveLog,
   buildSystemLog,
+  buildTimeShiftCoverNotifications,
 } from '../integrations/notificationBuilder';
 import {
   type SubstituteEngineOptions,
   evaluateSubstitutes,
+  exceedsDailyWorkLimit,
   findTwoStepSwaps,
 } from './substituteEngine';
 
@@ -32,7 +41,11 @@ const updateShiftById = (
   patch: Partial<Shift>,
 ): Shift[] => shifts.map((s) => (s.id === shiftId ? { ...s, ...patch } : s));
 
-export function toggleCleanerSick(state: AppState, cleanerId: string): AppState {
+export function toggleCleanerSick(
+  state: AppState,
+  cleanerId: string,
+  lang: Lang = 'en',
+): AppState {
   const cleaner = findCleaner(state, cleanerId);
   if (!cleaner) return state;
 
@@ -49,8 +62,12 @@ export function toggleCleanerSick(state: AppState, cleanerId: string): AppState 
   });
 
   const log = markingSick
-    ? buildSickLeaveLog(cleaner, uncoveredCount)
-    : buildSystemLog(`${cleaner.name} marked AVAILABLE.`, `avail-${cleaner.id}`);
+    ? buildSickLeaveLog(cleaner, uncoveredCount, lang)
+    : buildSystemLog(
+        t(lang, 'sms.system.markedAvailable', { cleaner: cleaner.name }),
+        `avail-${cleaner.id}`,
+        lang,
+      );
 
   return {
     ...state,
@@ -66,16 +83,25 @@ export function assignSubstitute(
   state: AppState,
   shiftId: string,
   cleanerId: string,
+  lang: Lang = 'en',
 ): AppState {
   const shift = findShift(state, shiftId);
   const newCleaner = findCleaner(state, cleanerId);
   if (!shift || !newCleaner) return state;
 
-  const expectedName = findCleaner(state, shift.expectedCleanerId)?.name ?? null;
+  const expectedCleaner = findCleaner(state, shift.expectedCleanerId);
+  const expectedName = expectedCleaner?.name ?? null;
+  const { keyDetourMinutes } = calculateKeyPickupDetour(
+    shift.keyLocation,
+    expectedCleaner?.status,
+    OFFICE_KEY_DETOUR_MINUTES,
+  );
   const notifications = buildReassignmentNotifications(
     shift,
     newCleaner,
     expectedName,
+    lang,
+    keyDetourMinutes,
   );
 
   return {
@@ -92,6 +118,7 @@ export function assignSubstitute(
 export function executeTwoStepSwap(
   swapOption: TwoStepSwapOption,
   state: AppState,
+  lang: Lang = 'en',
 ): AppState {
   const shiftSb = findShift(state, swapOption.leg1.shiftId);
   const shiftSa = findShift(state, swapOption.leg2.shiftId);
@@ -125,20 +152,34 @@ export function executeTwoStepSwap(
     return state;
   }
 
-  const expectedNameSb =
-    findCleaner(state, shiftSb.expectedCleanerId)?.name ?? null;
+  const expectedCleanerSb = findCleaner(state, shiftSb.expectedCleanerId);
+  const expectedNameSb = expectedCleanerSb?.name ?? null;
+  const leg1Detour = calculateKeyPickupDetour(
+    shiftSb.keyLocation,
+    expectedCleanerSb?.status,
+    OFFICE_KEY_DETOUR_MINUTES,
+  );
   const leg1Logs = buildReassignmentNotifications(
     shiftSb,
     cleanerA,
     expectedNameSb,
+    lang,
+    leg1Detour.keyDetourMinutes,
   );
 
-  const expectedNameSa =
-    findCleaner(state, shiftSa.expectedCleanerId)?.name ?? null;
+  const expectedCleanerSa = findCleaner(state, shiftSa.expectedCleanerId);
+  const expectedNameSa = expectedCleanerSa?.name ?? null;
+  const leg2Detour = calculateKeyPickupDetour(
+    shiftSa.keyLocation,
+    expectedCleanerSa?.status,
+    OFFICE_KEY_DETOUR_MINUTES,
+  );
   const leg2Logs = buildReassignmentNotifications(
     shiftSa,
     cleanerB,
     expectedNameSa,
+    lang,
+    leg2Detour.keyDetourMinutes,
   );
 
   const shifts = state.shifts.map((s) => {
@@ -168,12 +209,75 @@ export function executeTwoStepSwap(
   };
 }
 
+export function executeTimeShiftCover(
+  option: TimeShiftOption,
+  state: AppState,
+  lang: Lang = 'en',
+): AppState {
+  const shift = findShift(state, option.shiftId);
+  const cleaner = findCleaner(state, option.candidate.cleanerId);
+  if (
+    !shift ||
+    !cleaner ||
+    shift.status !== 'NEEDS_COVER' ||
+    cleaner.status !== 'AVAILABLE' ||
+    option.newEndTime <= option.newStartTime
+  ) {
+    return state;
+  }
+
+  const shiftedShift: Shift = {
+    ...shift,
+    startMinutes: option.newStartTime,
+    endMinutes: option.newEndTime,
+  };
+  const candidateEval = evaluateSubstitutes(
+    shiftedShift,
+    state.cleaners,
+    state.shifts,
+  ).find((e) => e.cleanerId === cleaner.id);
+
+  if (
+    !candidateEval ||
+    !candidateEval.eligible ||
+    exceedsDailyWorkLimit(cleaner.id, shiftedShift, state.shifts)
+  ) {
+    return state;
+  }
+
+  const verifiedOption: TimeShiftOption = {
+    ...option,
+    candidate: candidateEval,
+  };
+  const notifications = buildTimeShiftCoverNotifications(
+    shift,
+    verifiedOption,
+    cleaner,
+    lang,
+  );
+
+  return {
+    ...state,
+    shifts: updateShiftById(state.shifts, shift.id, {
+      startMinutes: option.newStartTime,
+      endMinutes: option.newEndTime,
+      assignedCleanerId: cleaner.id,
+      expectedCleanerId: cleaner.id,
+      status: 'SCHEDULED',
+    }),
+    logs: [...notifications, ...state.logs],
+  };
+}
+
 export function applyAutoAssignPlan(
   plan: AutoAssignPlan,
   state: AppState,
   optionsOrWeights?: SubstituteEngineOptions | ScoringWeights,
+  lang: Lang = 'en',
 ): AppState {
-  if (plan.steps.length === 0) return state;
+  if (plan.steps.length === 0 && plan.timeShiftCovers.length === 0) {
+    return state;
+  }
 
   let nextState = state;
   for (const step of plan.steps) {
@@ -194,9 +298,14 @@ export function applyAutoAssignPlan(
         return state;
       }
 
-      nextState = assignSubstitute(nextState, step.shiftId, step.cleanerId);
+      nextState = assignSubstitute(
+        nextState,
+        step.shiftId,
+        step.cleanerId,
+        lang,
+      );
     } else {
-      const swapped = executeTwoStepSwap(step.swapOption, nextState);
+      const swapped = executeTwoStepSwap(step.swapOption, nextState, lang);
       if (swapped === nextState) {
         return state;
       }
@@ -204,10 +313,22 @@ export function applyAutoAssignPlan(
     }
   }
 
+  for (const timeShift of plan.timeShiftCovers) {
+    const shifted = executeTimeShiftCover(timeShift, nextState, lang);
+    if (shifted === nextState) {
+      return state;
+    }
+    nextState = shifted;
+  }
+
   return nextState;
 }
 
-export function createShift(state: AppState, newShift: Shift): AppState {
+export function createShift(
+  state: AppState,
+  newShift: Shift,
+  lang: Lang = 'en',
+): AppState {
   const assignedCleaner = findCleaner(state, newShift.assignedCleanerId);
 
   const newLogs = assignedCleaner
@@ -215,11 +336,16 @@ export function createShift(state: AppState, newShift: Shift): AppState {
         { ...newShift, expectedCleanerId: null },
         assignedCleaner,
         null,
+        lang,
       )
     : [
         buildSystemLog(
-          `New shift created for ${newShift.customerName} (${newShift.district}) and placed in NEEDS_COVER.`,
+          t(lang, 'sms.system.shiftCreated', {
+            customer: newShift.customerName,
+            district: newShift.district,
+          }),
           `create-${newShift.id}`,
+          lang,
         ),
       ];
 
@@ -230,18 +356,28 @@ export function createShift(state: AppState, newShift: Shift): AppState {
   };
 }
 
-export function unassignShift(state: AppState, shiftId: string): AppState {
+export function unassignShift(
+  state: AppState,
+  shiftId: string,
+  lang: Lang = 'en',
+): AppState {
   const shift = findShift(state, shiftId);
   if (!shift || isShiftLocked(shift) || shift.status === 'NEEDS_COVER') {
     return state;
   }
 
   const previousName =
-    findCleaner(state, shift.assignedCleanerId)?.name ?? 'Assigned cleaner';
+    findCleaner(state, shift.assignedCleanerId)?.name ??
+    t(lang, 'cleaner.assignedCleanerFallback');
 
   const log = buildSystemLog(
-    `Shift for ${shift.customerName} (${shift.district}) unassigned from ${previousName} and moved to NEEDS_COVER.`,
+    t(lang, 'sms.system.shiftUnassigned', {
+      customer: shift.customerName,
+      district: shift.district,
+      cleaner: previousName,
+    }),
     `unassign-${shift.id}`,
+    lang,
   );
 
   return {
@@ -254,18 +390,28 @@ export function unassignShift(state: AppState, shiftId: string): AppState {
   };
 }
 
-export function deleteShift(state: AppState, shiftId: string): AppState {
+export function deleteShift(
+  state: AppState,
+  shiftId: string,
+  lang: Lang = 'en',
+): AppState {
   const shift = findShift(state, shiftId);
   if (!shift || isShiftLocked(shift)) return state;
 
-  const log = buildSystemLog(
-    `Shift for ${shift.customerName} (${shift.address}, ${shift.district}) was cancelled and removed from schedule.`,
+  const systemLog = buildSystemLog(
+    t(lang, 'sms.system.shiftDeleted', {
+      customer: shift.customerName,
+      address: shift.address,
+      district: shift.district,
+    }),
     `delete-${shift.id}`,
+    lang,
   );
+  const customerSms = buildCustomerCancellationSms(shift, lang);
 
   return {
     ...state,
     shifts: state.shifts.filter((s) => s.id !== shiftId),
-    logs: [log, ...state.logs],
+    logs: [systemLog, customerSms, ...state.logs],
   };
 }
