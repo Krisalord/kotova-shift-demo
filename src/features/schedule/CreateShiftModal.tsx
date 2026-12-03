@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
-import type { Cleaner, District, Shift } from '../../shared/types';
+import type { Cleaner, District, KeyLocation, Shift } from '../../shared/types';
 import { DISTRICTS } from '../../shared/travelMatrix';
 import { evaluateSubstitutes } from '../reassignment/substituteEngine';
 
@@ -30,6 +30,7 @@ export function CreateShiftModal({
   const [assignedCleanerId, setAssignedCleanerId] = useState('');
   const [hasPets, setHasPets] = useState(false);
   const [requiresCar, setRequiresCar] = useState(false);
+  const [keyLocation, setKeyLocation] = useState<KeyLocation>('CUSTOMER_HOME');
   const [keyInfo, setKeyInfo] = useState('Door code 1234');
   const [error, setError] = useState('');
 
@@ -62,6 +63,7 @@ export function CreateShiftModal({
       expectedCleanerId: cleanerId,
       hasPets,
       requiresCar,
+      keyLocation,
       keyInfo: keyInfo.trim() || 'Customer home',
     };
 
@@ -193,16 +195,32 @@ export function CreateShiftModal({
             </select>
           </div>
 
-          <div>
-            <label className="mb-1 block font-medium text-slate-700">
-              Access / Key Info
-            </label>
-            <input
-              type="text"
-              value={keyInfo}
-              onChange={(e) => setKeyInfo(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-indigo-500 focus:outline-none"
-            />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-medium text-slate-700">
+                Key Custody
+              </label>
+              <select
+                value={keyLocation}
+                onChange={(e) => setKeyLocation(e.target.value as KeyLocation)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 focus:border-indigo-500 focus:outline-none"
+              >
+                <option value="CUSTOMER_HOME">Customer home / code</option>
+                <option value="OFFICE">Office key safe</option>
+                <option value="CLEANER">Assigned cleaner holds key</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-slate-700">
+                Access / Key Info
+              </label>
+              <input
+                type="text"
+                value={keyInfo}
+                onChange={(e) => setKeyInfo(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
           </div>
 
           <div className="flex gap-5 pt-1">

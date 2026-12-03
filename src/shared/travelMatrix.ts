@@ -1,4 +1,6 @@
-import type { District } from './types';
+import type { CleanerStatus, District, KeyLocation } from './types';
+
+export const OFFICE_KEY_DETOUR_MINUTES = 15;
 
 export const TRAVEL_TIME_MINUTES: Record<District, Record<District, number>> = {
   Kallio: { Kallio: 5, Töölö: 10, Kamppi: 12, Pasila: 10, Tapiola: 30, Leppävaara: 35 },
@@ -13,6 +15,24 @@ export const DISTRICTS = Object.keys(TRAVEL_TIME_MINUTES) as District[];
 
 export function getTravelTimeMinutes(from: District, to: District): number {
   return TRAVEL_TIME_MINUTES[from][to];
+}
+
+export function calculateKeyPickupDetour(
+  keyLocation: KeyLocation,
+  originalCleanerStatus: CleanerStatus | undefined,
+  officeKeyDetourMinutes: number = OFFICE_KEY_DETOUR_MINUTES,
+): { requiresKeyPickup: boolean; keyDetourMinutes: number } {
+  if (keyLocation === 'CUSTOMER_HOME') {
+    return { requiresKeyPickup: false, keyDetourMinutes: 0 };
+  }
+  if (keyLocation === 'OFFICE') {
+    return { requiresKeyPickup: true, keyDetourMinutes: officeKeyDetourMinutes };
+  }
+  // When key custody is with a cleaner who is sick or unavailable, substitute must pick up the spare key from the office safe.
+  if (originalCleanerStatus !== 'AVAILABLE') {
+    return { requiresKeyPickup: true, keyDetourMinutes: officeKeyDetourMinutes };
+  }
+  return { requiresKeyPickup: false, keyDetourMinutes: 0 };
 }
 
 export function formatMinutes(totalMinutes: number): string {

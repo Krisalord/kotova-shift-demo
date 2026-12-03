@@ -25,7 +25,8 @@ function isValidAppState(data: unknown): data is AppState {
       typeof s === 'object' &&
       s !== null &&
       'assignedCleanerId' in s &&
-      'expectedCleanerId' in s,
+      'expectedCleanerId' in s &&
+      'keyLocation' in s,
   );
 }
 

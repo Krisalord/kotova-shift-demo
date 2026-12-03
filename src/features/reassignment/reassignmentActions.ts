@@ -1,9 +1,21 @@
-import type { AppState, CleanerStatus, Shift } from '../../shared/types';
+import type {
+  AppState,
+  AutoAssignPlan,
+  CleanerStatus,
+  ScoringWeights,
+  Shift,
+  TwoStepSwapOption,
+} from '../../shared/types';
 import {
   buildReassignmentNotifications,
   buildSickLeaveLog,
   buildSystemLog,
 } from '../integrations/notificationBuilder';
+import {
+  type SubstituteEngineOptions,
+  evaluateSubstitutes,
+  findTwoStepSwaps,
+} from './substituteEngine';
 
 const findCleaner = (state: AppState, id: string | null) =>
   id ? state.cleaners.find((c) => c.id === id) : undefined;
@@ -75,6 +87,124 @@ export function assignSubstitute(
     }),
     logs: [...notifications, ...state.logs],
   };
+}
+
+export function executeTwoStepSwap(
+  swapOption: TwoStepSwapOption,
+  state: AppState,
+): AppState {
+  const shiftSb = findShift(state, swapOption.leg1.shiftId);
+  const shiftSa = findShift(state, swapOption.leg2.shiftId);
+  const cleanerA = findCleaner(state, swapOption.leg1.toCleanerId);
+  const cleanerB = findCleaner(state, swapOption.leg2.toCleanerId);
+
+  if (
+    !shiftSb ||
+    !shiftSa ||
+    !cleanerA ||
+    !cleanerB ||
+    cleanerA.id === cleanerB.id ||
+    cleanerA.status !== 'AVAILABLE' ||
+    cleanerB.status !== 'AVAILABLE' ||
+    shiftSa.status !== 'NEEDS_COVER' ||
+    shiftSb.status !== 'SCHEDULED' ||
+    shiftSb.assignedCleanerId !== cleanerB.id
+  ) {
+    return state;
+  }
+
+  const validSwaps = findTwoStepSwaps(shiftSa.id, state);
+  const isStillFeasible = validSwaps.some(
+    (opt) =>
+      opt.leg1.shiftId === shiftSb.id &&
+      opt.leg1.toCleanerId === cleanerA.id &&
+      opt.leg2.shiftId === shiftSa.id &&
+      opt.leg2.toCleanerId === cleanerB.id,
+  );
+  if (!isStillFeasible) {
+    return state;
+  }
+
+  const expectedNameSb =
+    findCleaner(state, shiftSb.expectedCleanerId)?.name ?? null;
+  const leg1Logs = buildReassignmentNotifications(
+    shiftSb,
+    cleanerA,
+    expectedNameSb,
+  );
+
+  const expectedNameSa =
+    findCleaner(state, shiftSa.expectedCleanerId)?.name ?? null;
+  const leg2Logs = buildReassignmentNotifications(
+    shiftSa,
+    cleanerB,
+    expectedNameSa,
+  );
+
+  const shifts = state.shifts.map((s) => {
+    if (s.id === shiftSb.id) {
+      return {
+        ...s,
+        assignedCleanerId: cleanerA.id,
+        expectedCleanerId: cleanerA.id,
+        status: 'SCHEDULED' as const,
+      };
+    }
+    if (s.id === shiftSa.id) {
+      return {
+        ...s,
+        assignedCleanerId: cleanerB.id,
+        expectedCleanerId: cleanerB.id,
+        status: 'SCHEDULED' as const,
+      };
+    }
+    return s;
+  });
+
+  return {
+    ...state,
+    shifts,
+    logs: [...leg2Logs, ...leg1Logs, ...state.logs],
+  };
+}
+
+export function applyAutoAssignPlan(
+  plan: AutoAssignPlan,
+  state: AppState,
+  optionsOrWeights?: SubstituteEngineOptions | ScoringWeights,
+): AppState {
+  if (plan.steps.length === 0) return state;
+
+  let nextState = state;
+  for (const step of plan.steps) {
+    if (step.kind === 'DIRECT') {
+      const targetShift = findShift(nextState, step.shiftId);
+      if (!targetShift || targetShift.status !== 'NEEDS_COVER') {
+        return state;
+      }
+
+      const isEligible = evaluateSubstitutes(
+        targetShift,
+        nextState.cleaners,
+        nextState.shifts,
+        optionsOrWeights,
+      ).some((e) => e.eligible && e.cleanerId === step.cleanerId);
+
+      if (!isEligible) {
+        return state;
+      }
+
+      nextState = assignSubstitute(nextState, step.shiftId, step.cleanerId);
+    } else {
+      const swapped = executeTwoStepSwap(step.swapOption, nextState);
+      if (swapped === nextState) {
+        return state;
+      }
+      nextState = swapped;
+    }
+  }
+
+  return nextState;
 }
 
 export function createShift(state: AppState, newShift: Shift): AppState {

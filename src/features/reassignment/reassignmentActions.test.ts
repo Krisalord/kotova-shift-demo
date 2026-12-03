@@ -1,12 +1,18 @@
 import { describe, it, expect } from 'vitest';
 import { createInitialSeedState } from '../../shared/seedData';
 import {
+  applyAutoAssignPlan,
   assignSubstitute,
   createShift,
   deleteShift,
+  executeTwoStepSwap,
   toggleCleanerSick,
   unassignShift,
 } from './reassignmentActions';
+import {
+  buildAutoAssignPlan,
+  findTwoStepSwaps,
+} from './substituteEngine';
 
 describe('reassignmentActions', () => {
   it('returns both original and picked-up substitute shifts to NEEDS_COVER when the substitute calls in sick', () => {
@@ -139,11 +145,103 @@ describe('reassignmentActions', () => {
       expectedCleanerId: 'c-pekka',
       hasPets: false,
       requiresCar: false,
+      keyLocation: 'CUSTOMER_HOME',
       keyInfo: 'Door code 1234',
     });
 
     expect(next.shifts.length).toBe(initial.shifts.length + 1);
     expect(next.logs[0].channel).toBe('SMS_CLEANER');
     expect(next.logs[1].channel).toBe('SMS_CUSTOMER');
+  });
+
+  it('executes a 2-step swap atomically and logs cleaner and customer SMS for both legs', () => {
+    const initial = createInitialSeedState();
+    const afterSick = toggleCleanerSick(initial, 'c-maria');
+    const [swap] = findTwoStepSwaps('s-1', afterSick);
+
+    expect(swap).toBeDefined();
+    const afterSwap = executeTwoStepSwap(swap, afterSick);
+
+    const s8 = afterSwap.shifts.find((s) => s.id === 's-8');
+    const s1 = afterSwap.shifts.find((s) => s.id === 's-1');
+
+    expect(s8?.status).toBe('SCHEDULED');
+    expect(s8?.assignedCleanerId).toBe('c-mikko');
+    expect(s8?.expectedCleanerId).toBe('c-mikko');
+
+    expect(s1?.status).toBe('SCHEDULED');
+    expect(s1?.assignedCleanerId).toBe('c-anna');
+    expect(s1?.expectedCleanerId).toBe('c-anna');
+
+    const newLogs = afterSwap.logs.slice(
+      0,
+      afterSwap.logs.length - afterSick.logs.length,
+    );
+    expect(newLogs).toHaveLength(4);
+    expect(
+      newLogs.some(
+        (l) =>
+          l.channel === 'SMS_CLEANER' &&
+          l.recipient === 'Mikko S.' &&
+          l.message.includes("cover Anna M.'s shift"),
+      ),
+    ).toBe(true);
+    expect(
+      newLogs.some(
+        (l) =>
+          l.channel === 'SMS_CUSTOMER' &&
+          l.recipient === 'Rantanen Studio' &&
+          l.message.includes('Anna M. is unavailable today, so our cleaner Mikko S. will arrive'),
+      ),
+    ).toBe(true);
+    expect(
+      newLogs.some(
+        (l) =>
+          l.channel === 'SMS_CLEANER' &&
+          l.recipient === 'Anna M.' &&
+          l.message.includes("cover Maria K.'s shift"),
+      ),
+    ).toBe(true);
+    expect(
+      newLogs.some(
+        (l) =>
+          l.channel === 'SMS_CUSTOMER' &&
+          l.recipient === 'Virtanen Family' &&
+          l.message.includes('Maria K. is unavailable today, so our cleaner Anna M. will arrive'),
+      ),
+    ).toBe(true);
+  });
+
+  it('leaves state untouched if executeTwoStepSwap is called with a stale or infeasible option', () => {
+    const initial = createInitialSeedState();
+    const afterSick = toggleCleanerSick(initial, 'c-maria');
+    const [swap] = findTwoStepSwaps('s-1', afterSick);
+
+    const afterMikkoSick = toggleCleanerSick(afterSick, 'c-mikko');
+    const result = executeTwoStepSwap(swap, afterMikkoSick);
+
+    expect(result).toBe(afterMikkoSick);
+    expect(result.shifts.find((s) => s.id === 's-1')?.status).toBe(
+      'NEEDS_COVER',
+    );
+    expect(result.shifts.find((s) => s.id === 's-8')?.assignedCleanerId).toBe(
+      'c-anna',
+    );
+  });
+
+  it('commits a multi-step AutoAssignPlan atomically and logs all queued SMS notifications', () => {
+    const initial = createInitialSeedState();
+    const afterSick = toggleCleanerSick(initial, 'c-maria');
+    const plan = buildAutoAssignPlan(afterSick);
+
+    const committed = applyAutoAssignPlan(plan, afterSick);
+    expect(committed.shifts.filter((s) => s.status === 'NEEDS_COVER')).toHaveLength(0);
+    expect(committed.logs.length - afterSick.logs.length).toBe(
+      plan.summary.queuedSmsCount,
+    );
+
+    // If state becomes stale before applying, applyAutoAssignPlan rolls back cleanly
+    const staleState = toggleCleanerSick(afterSick, 'c-mikko');
+    expect(applyAutoAssignPlan(plan, staleState)).toBe(staleState);
   });
 });

@@ -9,6 +9,7 @@ interface ShiftBoardProps {
   onFindSubstitute: (shift: Shift) => void;
   onUnassignShift: (shiftId: string) => void;
   onDeleteShift: (shiftId: string) => void;
+  onPreviewAutoAssign?: () => void;
 }
 
 export function ShiftBoard({
@@ -18,6 +19,7 @@ export function ShiftBoard({
   onFindSubstitute,
   onUnassignShift,
   onDeleteShift,
+  onPreviewAutoAssign,
 }: ShiftBoardProps) {
   const uncoveredShifts = shifts
     .filter((s) => s.status === 'NEEDS_COVER')
@@ -33,6 +35,7 @@ export function ShiftBoard({
         getCleanerName={getCleanerName}
         onFindSubstitute={onFindSubstitute}
         onDeleteShift={onDeleteShift}
+        onPreviewAutoAssign={onPreviewAutoAssign}
       />
 
       <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">

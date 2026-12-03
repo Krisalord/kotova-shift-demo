@@ -1,12 +1,24 @@
 import { useEffect, useState } from 'react';
 import { FileText, Plus, RotateCcw, Sparkles } from 'lucide-react';
-import type { AppState, Shift } from './shared/types';
+import type {
+  AppState,
+  DispatchStrategyPreset,
+  Shift,
+  TwoStepSwapOption,
+} from './shared/types';
 import { scheduleRepository } from './shared/scheduleRepository';
-import { evaluateSubstitutes } from './features/reassignment/substituteEngine';
 import {
+  SCORING_PRESETS,
+  buildAutoAssignPlan,
+  evaluateSubstitutes,
+  findTwoStepSwaps,
+} from './features/reassignment/substituteEngine';
+import {
+  applyAutoAssignPlan,
   assignSubstitute,
   createShift,
   deleteShift,
+  executeTwoStepSwap,
   toggleCleanerSick,
   unassignShift,
 } from './features/reassignment/reassignmentActions';
@@ -14,12 +26,16 @@ import { KpiStrip } from './features/schedule/KpiStrip';
 import { ShiftBoard } from './features/schedule/ShiftBoard';
 import { CreateShiftModal } from './features/schedule/CreateShiftModal';
 import { SubstituteModal } from './features/reassignment/SubstituteModal';
+import { AutoAssignPlanModal } from './features/reassignment/AutoAssignPlanModal';
 import { IntegrationLogDrawer } from './features/integrations/IntegrationLogDrawer';
 import { ShiftReportModal } from './features/reporting/ShiftReportModal';
 
 export default function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [activeShiftId, setActiveShiftId] = useState<string | null>(null);
+  const [strategyPreset, setStrategyPreset] =
+    useState<DispatchStrategyPreset>('BALANCED');
+  const [showAutoAssignModal, setShowAutoAssignModal] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
   const [showGuide, setShowGuide] = useState(true);
@@ -44,6 +60,11 @@ export default function App() {
     setActiveShiftId(null);
   };
 
+  const handleExecuteTwoStepSwap = (swapOption: TwoStepSwapOption) => {
+    persist(executeTwoStepSwap(swapOption, state));
+    setActiveShiftId(null);
+  };
+
   const handleUnassignShift = (shiftId: string) => {
     persist(unassignShift(state, shiftId));
   };
@@ -62,12 +83,42 @@ export default function App() {
     const fresh = await scheduleRepository.reset();
     setState(fresh);
     setActiveShiftId(null);
+    setShowAutoAssignModal(false);
   };
 
   const activeShift = state.shifts.find((s) => s.id === activeShiftId) ?? null;
   const activeEvaluations = activeShift
-    ? evaluateSubstitutes(activeShift, state.cleaners, state.shifts)
+    ? evaluateSubstitutes(
+        activeShift,
+        state.cleaners,
+        state.shifts,
+        SCORING_PRESETS[strategyPreset],
+      )
     : [];
+  const hasDirectEligible = activeEvaluations.some((e) => e.eligible);
+  const activeTwoStepSwaps =
+    activeShift && !hasDirectEligible
+      ? findTwoStepSwaps(
+          activeShift.id,
+          state,
+          SCORING_PRESETS[strategyPreset],
+        )
+      : [];
+  const autoAssignPlan = showAutoAssignModal
+    ? buildAutoAssignPlan(state, SCORING_PRESETS[strategyPreset])
+    : null;
+
+  const handleConfirmAutoAssign = () => {
+    if (!autoAssignPlan) return;
+    persist(
+      applyAutoAssignPlan(
+        autoAssignPlan,
+        state,
+        SCORING_PRESETS[strategyPreset],
+      ),
+    );
+    setShowAutoAssignModal(false);
+  };
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
@@ -116,10 +167,12 @@ export default function App() {
                 <p className="font-semibold">Quick Test Guide (20 seconds):</p>
                 <p className="mt-0.5 text-indigo-900">
                   1. Click <strong>Mark Sick</strong> on <strong>Maria K.</strong>{' '}
-                  → 2. Click <strong>Find Ranked Substitute</strong> on the 09:30
-                  Kallio shift to see familiarity vs. distance scoring → 3. Open{' '}
-                  <strong>Shift Briefing & PDF</strong> in the top bar to generate
-                  an operational summary and export it to PDF.
+                  → 2. Click <strong>Find Ranked Substitute</strong> on{' '}
+                  <strong>Korhonen Residence</strong> (13:00) to inspect the
+                  Pitäjänmäki office key-safe detour, and on{' '}
+                  <strong>Virtanen Family</strong> (09:30) to see a 2-step swap
+                  scenario (move Anna M.&apos;s 09:30 shift to Mikko S., then
+                  assign Anna M.).
                 </p>
               </div>
             </div>
@@ -141,16 +194,31 @@ export default function App() {
           onFindSubstitute={(shift) => setActiveShiftId(shift.id)}
           onUnassignShift={handleUnassignShift}
           onDeleteShift={handleDeleteShift}
+          onPreviewAutoAssign={() => setShowAutoAssignModal(true)}
         />
 
         <IntegrationLogDrawer logs={state.logs} />
       </main>
 
+      {autoAssignPlan && (
+        <AutoAssignPlanModal
+          plan={autoAssignPlan}
+          strategyPreset={strategyPreset}
+          onChangeStrategyPreset={setStrategyPreset}
+          onConfirm={handleConfirmAutoAssign}
+          onClose={() => setShowAutoAssignModal(false)}
+        />
+      )}
+
       {activeShift && (
         <SubstituteModal
           shift={activeShift}
           evaluations={activeEvaluations}
+          twoStepSwaps={activeTwoStepSwaps}
+          strategyPreset={strategyPreset}
+          onChangeStrategyPreset={setStrategyPreset}
           onAssign={handleAssignSubstitute}
+          onExecuteTwoStepSwap={handleExecuteTwoStepSwap}
           onClose={() => setActiveShiftId(null)}
         />
       )}

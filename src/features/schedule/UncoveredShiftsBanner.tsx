@@ -1,4 +1,4 @@
-import { AlertTriangle, Car, Dog, MapPin, Trash2 } from 'lucide-react';
+import { AlertTriangle, Car, Dog, MapPin, Sparkles, Trash2 } from 'lucide-react';
 import type { Shift } from '../../shared/types';
 import { formatMinutes } from '../../shared/travelMatrix';
 
@@ -7,6 +7,7 @@ interface UncoveredShiftsBannerProps {
   getCleanerName: (id: string) => string;
   onFindSubstitute: (shift: Shift) => void;
   onDeleteShift: (shiftId: string) => void;
+  onPreviewAutoAssign?: () => void;
 }
 
 export function UncoveredShiftsBanner({
@@ -14,14 +15,27 @@ export function UncoveredShiftsBanner({
   getCleanerName,
   onFindSubstitute,
   onDeleteShift,
+  onPreviewAutoAssign,
 }: UncoveredShiftsBannerProps) {
   if (shifts.length === 0) return null;
 
   return (
     <section className="rounded-xl border-2 border-red-200 bg-red-50/70 p-4">
-      <div className="mb-3 flex items-center gap-2 text-red-800">
-        <AlertTriangle className="h-5 w-5" />
-        <h2 className="font-semibold">Needs Cover ({shifts.length})</h2>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-red-800">
+          <AlertTriangle className="h-5 w-5" />
+          <h2 className="font-semibold">Needs Cover ({shifts.length})</h2>
+        </div>
+        {onPreviewAutoAssign && (
+          <button
+            type="button"
+            onClick={onPreviewAutoAssign}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-700"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Auto-Assign All (Preview)
+          </button>
+        )}
       </div>
 
       <div className="grid gap-3 md:grid-cols-2">
